@@ -51,9 +51,32 @@ final class InMemoryNonceStore implements NonceStore
         return $value;
     }
 
+    public function increment(string $key, int $delta, int $ttlSeconds): int
+    {
+        $this->guard();
+        if (!$this->live($key)) {
+            $this->items[$key] = ['value' => '0', 'expires' => $this->now() + $ttlSeconds];
+        }
+        $this->items[$key]['value'] = (string) ((int) $this->items[$key]['value'] + $delta);
+
+        return (int) $this->items[$key]['value'];
+    }
+
     public function isShared(): bool
     {
         return false;
+    }
+
+    public function identity(): string
+    {
+        return 'memory:' . spl_object_id($this);
+    }
+
+    public function evictionPolicy(): ?string
+    {
+        $this->guard();
+
+        return 'noeviction';
     }
 
     /**

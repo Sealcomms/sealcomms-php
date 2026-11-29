@@ -73,26 +73,73 @@ final class TrustedProxies
     public function clientIp(ServerRequestInterface $request): ?string
     {
         $peer = self::peer($request);
-        if (!$this->isTrusted($peer)) {
+        if ($peer === null) {
+            return null;
+        }
+        $forwarded = $request->hasHeader('x-forwarded-for') ? $request->getHeaderLine('x-forwarded-for') : null;
+
+        return $this->resolveClientIp($peer, $forwarded);
+    }
+
+    /**
+     * Client IP of SPEC 13.3: the socket peer unless it is a trusted proxy; then x-forwarded-for walked
+     * from the right, skipping trusted entries. An invalid entry stops the walk at the last valid address.
+     */
+    public function resolveClientIp(string $peer, ?string $forwardedFor): string
+    {
+        $peer = self::canonical($peer) ?? $peer;
+        if ($forwardedFor === null || !$this->isTrusted($peer)) {
             return $peer;
         }
-        $forwarded = $request->getHeaderLine('x-forwarded-for');
-        if ($forwarded === '') {
-            return $peer;
-        }
-        $hops = array_reverse(array_map('trim', explode(',', $forwarded)));
-        $candidate = $peer;
-        foreach ($hops as $hop) {
-            if (IpRange::pack($hop) === null) {
-                break;
+        $client = $peer;
+        foreach (array_reverse(array_map('trim', explode(',', $forwardedFor))) as $entry) {
+            $ip = self::canonical($entry);
+            if ($ip === null) {
+                return $client;
             }
-            $candidate = trim($hop, '[]');
-            if (!$this->isTrusted($candidate)) {
-                break;
+            $client = $ip;
+            if (!$this->isTrusted($ip)) {
+                return $ip;
             }
         }
 
-        return $candidate;
+        return $client;
+    }
+
+    /**
+     * Rate key of SPEC 13.3: the IPv4 address, or the IPv6 /64 prefix ("2001:db8:1:2::/64").
+     */
+    public static function rateKey(?string $ip): string
+    {
+        $packed = $ip === null ? null : IpRange::pack($ip);
+        if ($packed === null) {
+            return 'unknown';
+        }
+        if (strlen($packed) === 16 && str_starts_with($packed, str_repeat("\0", 10) . "\xff\xff")) {
+            $packed = substr($packed, 12);
+        }
+        if (strlen($packed) === 4) {
+            return (string) inet_ntop($packed);
+        }
+
+        return inet_ntop(substr($packed, 0, 8) . str_repeat("\0", 8)) . '/64';
+    }
+
+    /**
+     * RFC 5952 text of an address, IPv4-mapped IPv6 written as IPv4; null when not an IP.
+     */
+    public static function canonical(string $ip): ?string
+    {
+        $packed = IpRange::pack($ip);
+        if ($packed === null) {
+            return null;
+        }
+        if (strlen($packed) === 16 && str_starts_with($packed, str_repeat("\0", 10) . "\xff\xff")) {
+            $packed = substr($packed, 12);
+        }
+        $text = inet_ntop($packed);
+
+        return $text === false ? null : $text;
     }
 
     /**

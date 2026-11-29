@@ -21,6 +21,10 @@ final class FakePredis implements ClientInterface
 
     public bool $down = false;
 
+    public ?string $policy = 'noeviction';
+
+    public bool $configRefused = false;
+
     public function getCommandFactory()
     {
         throw new \LogicException('not supported');
@@ -73,8 +77,20 @@ final class FakePredis implements ClientInterface
                 }
 
                 return new \Predis\Response\Status('OK');
+            case 'config':
+                if ($this->configRefused) {
+                    throw new \Predis\Response\ServerException("ERR unknown command 'CONFIG'");
+                }
+
+                return $this->policy === null ? [] : ['maxmemory-policy' => $this->policy];
             case 'eval':
                 [$script, $count, $key] = $arguments;
+                if (str_contains($script, 'INCRBY')) {
+                    $this->data[$key] = (string) ((int) ($this->data[$key] ?? 0) + (int) $arguments[3]);
+                    $this->ttl[$key] ??= (int) $arguments[4];
+
+                    return (int) $this->data[$key];
+                }
                 $value = $this->data[$key] ?? null;
                 unset($this->data[$key], $this->ttl[$key]);
 

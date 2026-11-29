@@ -23,7 +23,8 @@ final class HealthCheck
     {
         $c = $this->config;
         $items = [];
-        $items[] = new HealthItem('environment', HealthItem::INFO, $c->production ? 'production' : 'not production');
+        $items[] = new HealthItem('environment', HealthItem::INFO, ($c->production ? 'production' : 'not production') . ' (environment "' . ($c->environment ?? '') . '")');
+        $items[] = new HealthItem('published_exclusions', HealthItem::INFO, $c->publishedExclusions->patterns === [] ? 'none' : implode(', ', $c->publishedExclusions->patterns));
         if ($c->productionDisableAttempt) {
             $items[] = new HealthItem('enabled', HealthItem::WARN, 'SEALCOMMS_ENABLED is false in production and is ignored (encryption stays ON)');
         } else {
@@ -51,8 +52,8 @@ final class HealthCheck
         $items[] = $this->storeItem();
 
         $items[] = new HealthItem('parameters', HealthItem::INFO, sprintf(
-            'handshake_ttl=%d handshake_per_minute=%d replay_ttl=%d segment_mib=%d parallel_segments=%d prelogin_reports_per_minute=%d session_reports_per_minute=%d skew_probe_minutes=%d',
-            $c->handshakeTtl, $c->handshakePerMinute, $c->replayTtl, $c->segmentMib, $c->parallelSegments,
+            'handshake_ttl=%d handshake_max_outstanding=%d handshake_per_minute=%d replay_ttl=%d segment_mib=%d parallel_segments=%d prelogin_reports_per_minute=%d session_reports_per_minute=%d skew_probe_minutes=%d',
+            $c->handshakeTtl, $c->handshakeMaxOutstanding, $c->handshakePerMinute, $c->replayTtl, $c->segmentMib, $c->parallelSegments,
             $c->preloginReportsPerMinute, $c->sessionReportsPerMinute, $c->skewProbeMinutes,
         ));
         $items[] = new HealthItem('endpoints', HealthItem::INFO, implode(' ', array_map(
@@ -64,7 +65,7 @@ final class HealthCheck
         foreach ($c->problems($this->store) as $problem) {
             $items[] = new HealthItem('problem', $c->enabled ? HealthItem::FAIL : HealthItem::WARN, $problem);
         }
-        foreach ($c->warnings() as $warning) {
+        foreach ($c->warnings($this->store) as $warning) {
             $items[] = new HealthItem('warning', HealthItem::WARN, $warning);
         }
 
@@ -89,11 +90,18 @@ final class HealthCheck
             }
         }
         $required = $this->config->requireSharedStore;
+        try {
+            $policy = $this->store->evictionPolicy() ?? 'unknown (CONFIG GET refused)';
+        } catch (NonceStoreException) {
+            $policy = 'unreadable';
+        }
+        $dedicated = in_array($this->store->identity(), $this->config->hostStoreIdentities, true) ? 'NOT dedicated' : 'dedicated';
 
         return new HealthItem(
             $name,
             $required && !$this->store->isShared() ? HealthItem::FAIL : HealthItem::OK,
-            $this->config->nonceStoreName . ' (' . $shared . ($required ? ', shared storage required' : '') . ')' . ($this->probeStore ? ', reachable' : ''),
+            $this->config->nonceStoreName . ' (' . $shared . ($required ? ', shared storage required' : '') . ', ' . $dedicated
+                . ', eviction policy ' . $policy . ')' . ($this->probeStore ? ', reachable' : ''),
         );
     }
 }

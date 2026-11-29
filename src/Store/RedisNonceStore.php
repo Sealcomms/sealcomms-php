@@ -14,13 +14,18 @@ use Throwable;
 final class RedisNonceStore implements NonceStore
 {
     private const TAKE_SCRIPT = "local v = redis.call('GET', KEYS[1]) if v then redis.call('DEL', KEYS[1]) end return v";
+    private const INCREMENT_SCRIPT = "local v = redis.call('INCRBY', KEYS[1], ARGV[1]) if redis.call('TTL', KEYS[1]) < 0 then redis.call('EXPIRE', KEYS[1], ARGV[2]) end return v";
+
+    private ?string $policy = null;
+    private bool $policyRead = false;
 
     private readonly bool $predis;
 
     /**
      * @param object $client \Predis\ClientInterface or \Redis
+     * @param string|null $identity connection identity for the dedication check; derived from the client when null
      */
-    public function __construct(private readonly object $client, private readonly string $prefix = '')
+    public function __construct(private readonly object $client, private readonly string $prefix = '', private readonly ?string $identity = null)
     {
         if (interface_exists(\Predis\ClientInterface::class) && $client instanceof \Predis\ClientInterface) {
             $this->predis = true;
@@ -87,9 +92,70 @@ final class RedisNonceStore implements NonceStore
         return is_string($value) ? $value : null;
     }
 
+    public function increment(string $key, int $delta, int $ttlSeconds): int
+    {
+        try {
+            $value = $this->predis
+                ? $this->client->eval(self::INCREMENT_SCRIPT, 1, $this->prefix . $key, (string) $delta, (string) $ttlSeconds)
+                : $this->client->eval(self::INCREMENT_SCRIPT, [$this->prefix . $key, (string) $delta, (string) $ttlSeconds], 1);
+        } catch (Throwable $e) {
+            throw new NonceStoreException('nonce store unavailable', 0, $e);
+        }
+        if (!is_int($value) && !(is_string($value) && preg_match('/^-?\d+$/', $value) === 1)) {
+            throw new NonceStoreException('nonce store unavailable');
+        }
+
+        return (int) $value;
+    }
+
     public function isShared(): bool
     {
         return true;
+    }
+
+    public function identity(): string
+    {
+        if ($this->identity !== null) {
+            return $this->identity;
+        }
+        try {
+            if ($this->predis) {
+                $p = $this->client->getConnection()->getParameters();
+
+                return sprintf('redis://%s@%s:%s/%s', $p->username ?? '', $p->host ?? $p->path ?? '', $p->port ?? '', $p->database ?? '0');
+            }
+
+            return sprintf('redis://%s:%s/%s', $this->client->getHost(), $this->client->getPort(), $this->client->getDbNum());
+        } catch (Throwable) {
+            return 'redis:unknown:' . spl_object_id($this->client);
+        }
+    }
+
+    /**
+     * Read once per instance with CONFIG GET maxmemory-policy; null when the command is refused.
+     */
+    public function evictionPolicy(): ?string
+    {
+        if ($this->policyRead) {
+            return $this->policy;
+        }
+        try {
+            $result = $this->predis ? $this->client->config('GET', 'maxmemory-policy') : $this->client->config('GET', 'maxmemory-policy');
+        } catch (Throwable $e) {
+            if (stripos($e->getMessage(), 'unknown command') !== false || stripos($e->getMessage(), 'noperm') !== false
+                || stripos($e->getMessage(), 'no permissions') !== false || stripos($e->getMessage(), 'disabled') !== false) {
+                $this->policyRead = true;
+
+                return null;
+            }
+            throw new NonceStoreException('nonce store unavailable', 0, $e);
+        }
+        $this->policyRead = true;
+        if (is_array($result)) {
+            $this->policy = isset($result['maxmemory-policy']) ? (string) $result['maxmemory-policy'] : (isset($result[1]) ? (string) $result[1] : null);
+        }
+
+        return $this->policy;
     }
 
     private function lastError(): ?string

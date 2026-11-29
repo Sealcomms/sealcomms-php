@@ -37,7 +37,7 @@ final class ClientIncidentService
      */
     public function prelogin(mixed $body, ?string $clientIp): PlainResponse
     {
-        if (!$this->allow('sealcomms:prelogin-report:' . ($clientIp ?? 'unknown'), $this->config->preloginReportsPerMinute)) {
+        if (!$this->allow('sealcomms:prelogin-report:' . TrustedProxies::rateKey($clientIp), $this->config->preloginReportsPerMinute)) {
             return PlainResponse::json(429, ['error' => 'rate_limited']);
         }
         $code = is_array($body) ? ($body['code'] ?? null) : null;

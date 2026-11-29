@@ -12,6 +12,7 @@ use Sealcomms\Keys\SigningPublicKey;
 use Sealcomms\Keys\TransportKey;
 use Sealcomms\Net\TrustedProxies;
 use Sealcomms\Protocol;
+use Sealcomms\Route\BffRouteAllowlist;
 use Sealcomms\Route\RoutePatterns;
 use Sealcomms\Store\NonceStore;
 
@@ -32,11 +33,23 @@ final class Config
 
     public const DEFAULT_PASSWORD_FIELDS = ['password', 'password_confirmation', 'current_password', 'new_password'];
 
+    public const DEFAULT_RESPONSE_HEADERS = ['location', 'content-disposition', 'content-language', 'retry-after', 'x-total-count'];
+
+    /** Never sealed into responses: browser-handled or hop-by-hop. */
+    public const FORBIDDEN_RESPONSE_HEADERS = [
+        'set-cookie', 'set-cookie2', 'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
+        'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade', 'content-length', 'content-type', 'content-encoding',
+    ];
+
+    /** Environment names that are not production (SPEC 4.4). */
+    public const NON_PRODUCTION_ENVIRONMENTS = ['local', 'testing', 'development'];
+
     /** name => [env variable, default, min, max|null] */
     private const NUMERIC = [
         'handshake_ttl' => ['SEALCOMMS_HANDSHAKE_TTL', 120, 30, 300],
         'handshake_per_minute' => ['SEALCOMMS_HANDSHAKE_PER_MINUTE', 5, 1, null],
-        'replay_ttl' => ['SEALCOMMS_REPLAY_TTL', 180, 180, null],
+        'replay_ttl' => ['SEALCOMMS_REPLAY_TTL', 240, 240, null],
+        'handshake_max_outstanding' => ['SEALCOMMS_HANDSHAKE_MAX_OUTSTANDING', 10000, 100, null],
         'segment_mib' => ['SEALCOMMS_SEGMENT_MIB', 4, 1, 16],
         'parallel_segments' => ['SEALCOMMS_PARALLEL_SEGMENTS', 2, 1, 8],
         'prelogin_reports_per_minute' => ['SEALCOMMS_PRELOGIN_REPORTS_PER_MINUTE', 5, 1, null],
@@ -69,6 +82,7 @@ final class Config
     public readonly int $handshakeTtl;
     public readonly int $handshakePerMinute;
     public readonly int $replayTtl;
+    public readonly int $handshakeMaxOutstanding;
     public readonly int $segmentMib;
     public readonly int $parallelSegments;
     public readonly int $preloginReportsPerMinute;
@@ -84,6 +98,13 @@ final class Config
     /** @var list<string> */
     public readonly array $passwordFields;
     public readonly bool $handshakeServerTime;
+    public readonly RoutePatterns $publishedExclusions;
+    /** @var list<string> lowercase header names sealed into responses */
+    public readonly array $responseHeaders;
+    public readonly BffRouteAllowlist $bffRoutes;
+    /** @var list<string> connection identities of the host's cache, session and queue stores */
+    public readonly array $hostStoreIdentities;
+    public readonly ?string $environment;
 
     /** @var list<string> */
     private array $problems = [];
@@ -93,8 +114,14 @@ final class Config
     /**
      * @param array<string, mixed> $values snake_case keys (see README); bff_clients is a map id => secret
      */
-    private function __construct(array $values, public readonly bool $production)
+    public readonly bool $production;
+
+    private function __construct(array $values, ?bool $production)
     {
+        $environment = $values['environment'] ?? null;
+        $this->environment = is_string($environment) ? $environment : null;
+        $production ??= self::isProductionEnvironment($this->environment);
+        $this->production = $production;
         $this->enabled = $production || !self::explicitlyFalse($values['enabled'] ?? null);
         $this->productionDisableAttempt = $production && self::explicitlyFalse($values['enabled'] ?? null);
 
@@ -127,8 +154,15 @@ final class Config
         $this->endpoints = $this->parseEndpoints($values['endpoints'] ?? []);
         $mount = $values['mount_path'] ?? '';
         $this->mountPath = is_string($mount) ? rtrim($mount, '/') : '';
-        $this->handshakeRoutes = new RoutePatterns(self::stringList($values['handshake_routes'] ?? []));
-        $this->excludedRoutes = new RoutePatterns(self::stringList($values['excluded_routes'] ?? []));
+        $this->handshakeRoutes = $this->patterns('handshake_routes', $values['handshake_routes'] ?? []);
+        $this->excludedRoutes = $this->patterns('excluded_routes', $values['excluded_routes'] ?? []);
+        $this->publishedExclusions = $this->patterns('published_exclusions', $values['published_exclusions'] ?? []);
+        if (!$this->publishedExclusions->pathsOnly()) {
+            $this->problems[] = 'published_exclusions accepts path patterns only';
+        }
+        $this->responseHeaders = $this->parseResponseHeaders($values['response_headers'] ?? self::DEFAULT_RESPONSE_HEADERS);
+        $this->bffRoutes = $this->parseBffRoutes($values['bff_routes'] ?? [], $production);
+        $this->hostStoreIdentities = self::stringList($values['host_store_identities'] ?? []);
         $fields = $values['password_fields'] ?? self::DEFAULT_PASSWORD_FIELDS;
         $this->passwordFields = self::stringList($fields);
         $this->handshakeServerTime = !self::explicitlyFalse($values['handshake_server_time'] ?? true);
@@ -136,20 +170,32 @@ final class Config
 
     /**
      * @param array<string, mixed> $values
+     * @param bool|null $production null derives it from the "environment" key (SPEC 4.4)
      */
-    public static function fromArray(array $values, bool $production): self
+    public static function fromArray(array $values, ?bool $production = null): self
     {
         return new self($values, $production);
     }
 
     /**
+     * Every environment name except exactly "local", "testing" or "development" (trimmed, lower-cased) is production;
+     * an absent or empty name is production.
+     */
+    public static function isProductionEnvironment(?string $environment): bool
+    {
+        return !in_array(strtolower(trim((string) $environment)), self::NON_PRODUCTION_ENVIRONMENTS, true);
+    }
+
+    /**
      * Builds the configuration from SEALCOMMS_* variables plus the non-environment options
-     * (endpoints, mount_path, handshake_routes, excluded_routes, password_fields, handshake_server_time).
+     * (endpoints, mount_path, handshake_routes, excluded_routes, password_fields, handshake_server_time,
+     * published_exclusions, response_headers, bff_routes, host_store_identities, environment).
      *
      * @param array<string, mixed> $env
+     * @param bool|null $production null derives it from the "environment" option (SPEC 4.4)
      * @param array<string, mixed> $options
      */
-    public static function fromEnv(array $env, bool $production, array $options = []): self
+    public static function fromEnv(array $env, ?bool $production = null, array $options = []): self
     {
         $values = [];
         foreach (self::ENV_SCALARS as $name => $variable) {
@@ -207,16 +253,49 @@ final class Config
         } elseif ($this->requireSharedStore && !$store->isShared()) {
             $problems[] = 'the nonce store is not shared but shared storage is required' . ($this->production ? ' (always in production)' : '');
         }
+        if ($store !== null && $this->production) {
+            if (in_array($store->identity(), $this->hostStoreIdentities, true)) {
+                $problems[] = 'the nonce store must be dedicated: it shares its connection with the application cache, session or queue store';
+            }
+            $policy = $this->evictionPolicy($store);
+            if ($policy !== false && $policy !== null && $policy !== 'noeviction') {
+                $problems[] = 'the nonce store eviction policy must be noeviction, got ' . self::printable($policy);
+            }
+        }
 
         return $problems;
     }
 
     /**
+     * Configuration warnings, plus the nonce store ones when a store is given.
+     *
      * @return list<string>
      */
-    public function warnings(): array
+    public function warnings(?NonceStore $store = null): array
     {
-        return $this->warnings;
+        $warnings = $this->warnings;
+        if ($store !== null) {
+            $policy = $this->evictionPolicy($store);
+            if ($policy === null) {
+                $warnings[] = 'the nonce store eviction policy could not be read (CONFIG GET refused); make sure it is noeviction';
+            } elseif ($policy !== false && $policy !== 'noeviction' && !$this->production) {
+                $warnings[] = 'the nonce store eviction policy is ' . self::printable($policy) . '; production requires noeviction';
+            }
+        }
+
+        return $warnings;
+    }
+
+    /**
+     * @return string|false|null the policy, null when refused, false when the store is unreachable
+     */
+    private function evictionPolicy(NonceStore $store): string|false|null
+    {
+        try {
+            return $store->evictionPolicy();
+        } catch (\Sealcomms\Store\NonceStoreException) {
+            return false;
+        }
     }
 
     public function isConfigured(?NonceStore $store): bool
@@ -395,6 +474,64 @@ final class Config
         }
 
         return $out;
+    }
+
+    private function patterns(string $key, mixed $value): RoutePatterns
+    {
+        $patterns = new RoutePatterns(self::stringList($value));
+        foreach ($patterns->invalid as $pattern) {
+            $this->problems[] = $key . ': invalid route pattern "' . self::printable($pattern) . '"';
+        }
+
+        return $patterns;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function parseResponseHeaders(mixed $value): array
+    {
+        $out = [];
+        foreach (self::stringList($value) as $name) {
+            if (preg_match("/^[a-z0-9!#$%&'*+.^_`|~-]+$/", $name) !== 1) {
+                $this->problems[] = 'response_headers: "' . self::printable($name) . '" is not a lowercase header name';
+            } elseif (in_array($name, self::FORBIDDEN_RESPONSE_HEADERS, true)) {
+                $this->problems[] = 'response_headers: "' . $name . '" can never be sealed';
+            } else {
+                $out[] = $name;
+            }
+        }
+
+        return array_values(array_unique($out));
+    }
+
+    private function parseBffRoutes(mixed $routes, bool $production): BffRouteAllowlist
+    {
+        if (!is_array($routes)) {
+            $this->problems[] = 'bff_routes must be a map of client id => mappings';
+            $routes = [];
+        }
+        $allowlist = new BffRouteAllowlist($routes, !$production);
+        foreach ($allowlist->problems as $problem) {
+            $this->problems[] = $problem;
+        }
+        foreach ($this->bffClientIds as $id) {
+            if ($allowlist->hasEntry($id)) {
+                continue;
+            }
+            if ($production) {
+                $this->problems[] = 'bff_routes has no entry for BFF client "' . self::printable($id) . '" (required in production)';
+            } else {
+                $this->warnings[] = 'bff_routes has no entry for BFF client "' . self::printable($id) . '": every route is allowed outside production';
+            }
+        }
+        foreach (array_keys($routes) as $id) {
+            if (!in_array((string) $id, $this->bffClientIds, true)) {
+                $this->problems[] = 'bff_routes names an unknown BFF client "' . self::printable((string) $id) . '"';
+            }
+        }
+
+        return $allowlist;
     }
 
     private static function blank(mixed $value): bool

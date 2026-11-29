@@ -9,9 +9,7 @@ use Sealcomms\Store\NonceStore;
 use Sealcomms\Time\SystemClock;
 
 /**
- * Fixed-window limiter on the nonce store using only atomic set-if-absent:
- * attempt n of a window claims slot n; when every slot is taken the limit is reached.
- * Shared across instances whenever the store is.
+ * Fixed-window limiter on an atomic counter of the nonce store; shared across instances whenever the store is.
  */
 final class NonceStoreRateLimiter implements RateLimiter
 {
@@ -26,13 +24,7 @@ final class NonceStoreRateLimiter implements RateLimiter
     {
         $windowSeconds = max(1, $windowSeconds);
         $window = intdiv($this->clock->now()->getTimestamp(), $windowSeconds);
-        $base = 'sealcomms:rate:' . hash('sha256', $key) . ':' . $window . ':';
-        for ($slot = 1; $slot <= $maxAttempts; $slot++) {
-            if ($this->store->add($base . $slot, $windowSeconds + 1)) {
-                return true;
-            }
-        }
 
-        return false;
+        return $this->store->increment('sealcomms:rate:' . hash('sha256', $key) . ':' . $window, 1, $windowSeconds + 1) <= $maxAttempts;
     }
 }
