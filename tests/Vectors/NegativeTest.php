@@ -1,0 +1,154 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Sealcomms\Tests\Vectors;
+
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+use Sealcomms\Client\DetailsDecider;
+use Sealcomms\Client\HandshakeVerifier;
+use Sealcomms\Client\ResponseOpener;
+use Sealcomms\Client\SessionSnapshot;
+use Sealcomms\Crypto\FileBlocks;
+use Sealcomms\Crypto\Kdf;
+use Sealcomms\Encoding\Base64;
+use Sealcomms\Error\ClientException;
+use Sealcomms\Error\SealcommsException;
+use Sealcomms\Server\PayloadOpener;
+use Sealcomms\Server\RouteBinding;
+use Sealcomms\Server\RouteRequest;
+use Sealcomms\Tests\Support\Vectors;
+
+final class NegativeTest extends TestCase
+{
+    public function testEveryKindIsCovered(): void
+    {
+        $known = ['open_request', 'open_response', 'verify_handshake', 'binding', 'details_decision', 'state_change', 'open_blocks'];
+        foreach (Vectors::load('negative.json')['cases'] as $c) {
+            self::assertContains($c['kind'], $known, $c['name']);
+        }
+    }
+
+    public static function openRequest(): iterable
+    {
+        return Vectors::cases('negative.json', 'open_request');
+    }
+
+    #[DataProvider('openRequest')]
+    public function testOpenRequest(array $c): void
+    {
+        $error = null;
+        $opened = null;
+        try {
+            $opened = PayloadOpener::open(hex2bin($c['binding_hex']), $c['payload'], $c['now'], $c['skew_probe_minutes'] ?? 10);
+            $r = $c['request'];
+            RouteBinding::check(
+                $opened,
+                new RouteRequest($r['method'], $r['path'], $r['query'], $r['headers'] ?? []),
+                $c['bff_secrets'] ?? [],
+                $c['require_route_signature'] ?? false,
+                $c['now'],
+            );
+        } catch (SealcommsException $e) {
+            $error = $e->errorCode->value;
+        }
+        if (isset($c['expect']['error'])) {
+            self::assertSame($c['expect']['error'], $error);
+        } else {
+            self::assertNull($error);
+            self::assertSame($c['expect']['minute'], $opened->minute);
+        }
+    }
+
+    public static function openResponse(): iterable
+    {
+        return Vectors::cases('negative.json', 'open_response');
+    }
+
+    #[DataProvider('openResponse')]
+    public function testOpenResponse(array $c): void
+    {
+        $error = null;
+        try {
+            ResponseOpener::open(hex2bin($c['binding_hex']), $c['payload'], $c['now'], $c['request']['nonce_b64'], $c['request']['method'], $c['request']['path'], $c['http_status']);
+        } catch (ClientException $e) {
+            $error = $e->error->value;
+        }
+        self::assertSame($c['expect']['error'] ?? null, $error);
+    }
+
+    public static function verifyHandshake(): iterable
+    {
+        return Vectors::cases('negative.json', 'verify_handshake');
+    }
+
+    #[DataProvider('verifyHandshake')]
+    public function testVerifyHandshake(array $c): void
+    {
+        self::assertSame($c['expect'], HandshakeVerifier::verify($c['handshake'], $c['pinned_keys'], $c['audience'], $c['now'])->toArray());
+    }
+
+    public static function binding(): iterable
+    {
+        return Vectors::cases('negative.json', 'binding');
+    }
+
+    #[DataProvider('binding')]
+    public function testBinding(array $c): void
+    {
+        $error = null;
+        try {
+            Kdf::binding(hex2bin($c['server_ephemeral_secret_hex']), (string) Base64::decode($c['client_public_b64']), true);
+        } catch (SealcommsException $e) {
+            $error = $e->errorCode->value;
+        }
+        self::assertSame($c['expect']['error'], $error);
+    }
+
+    public static function detailsDecision(): iterable
+    {
+        return Vectors::cases('negative.json', 'details_decision');
+    }
+
+    #[DataProvider('detailsDecision')]
+    public function testDetailsDecision(array $c): void
+    {
+        self::assertSame($c['expect'], DetailsDecider::decide($c['response'], $c['pinned_keys'], $c['audience'], $c['now'])->toArray());
+    }
+
+    public static function stateChange(): iterable
+    {
+        return Vectors::cases('negative.json', 'state_change');
+    }
+
+    #[DataProvider('stateChange')]
+    public function testStateChange(array $c): void
+    {
+        $snapshot = new SessionSnapshot($c['snapshot']['state'], $c['snapshot']['key_id']);
+        self::assertSame($c['expect']['ends_session'], $snapshot->isStateChange($c['current']['outcome'], $c['current']['key_id'] ?? null));
+    }
+
+    public static function openBlocks(): iterable
+    {
+        return Vectors::cases('negative.json', 'open_blocks');
+    }
+
+    #[DataProvider('openBlocks')]
+    public function testOpenBlocks(array $c): void
+    {
+        $error = null;
+        $out = null;
+        try {
+            $out = FileBlocks::open(hex2bin($c['wire_hex']), hex2bin($c['file_key_hex']), Base64::decode($c['prefix_b64']), $c['first_block'], $c['block_size'], $c['expected_size'], $c['final']);
+        } catch (SealcommsException $e) {
+            $error = $e->errorCode->value;
+        }
+        if (isset($c['expect']['error'])) {
+            self::assertSame($c['expect']['error'], $error);
+        } else {
+            self::assertNull($error);
+            self::assertSame($c['expect']['plaintext_sha256'], hash('sha256', $out));
+        }
+    }
+}
