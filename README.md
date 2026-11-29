@@ -204,7 +204,8 @@ foreach (BffSigner::forwardedFrom($browserRequest, new Sealcomms\Net\TrustedProx
 - The reverse proxy must strip `x-sealcomms-client`, `x-sealcomms-route` and `x-sealcomms-route-signature` from browser requests, set the forwarding headers, and list the BFF in `SEALCOMMS_TRUSTED_PROXIES`.
 - Set `SEALCOMMS_REQUIRE_ROUTE_SIGNATURE=true` when browsers reach the API only through BFFs.
 - Downloads: return file responses with a strong `ETag` (a storage version id is best) and a seekable stream with a known size, so each segment request reads only its range. Without a strong ETag the content is hashed once per request (local files: cached in the process while unchanged); a non-seekable or unsized stream is spooled to a temporary file for that request. Weak ETags are ignored.
-- Redis key prefixes: the store applies its own `$prefix` to every key, including `EVAL` keys; a client-level prefix (predis `prefix` option, phpredis `OPT_PREFIX`) is also applied to `EVAL` keys, so scripts and commands always use the same keys.
+- Redis key prefixes: the store applies its own `$prefix` to every key, including `EVAL` keys; a client-level prefix (predis `prefix` option, phpredis `OPT_PREFIX`) is applied by the client to commands and `EVAL` keys alike, so scripts and commands always use the same keys. A phpredis serializer or compression option is supported (values read by scripts are unpacked).
+- Integration tests against a real Redis: `SEALCOMMS_TEST_REDIS=host:port composer test` (database 15; skipped when unreachable, default `127.0.0.1:6379`).
 - PHP (`upload_max_filesize`, `post_max_size`) and web server limits apply to the encrypted size: 17 bytes per 64 KiB block plus multipart overhead.
 - Responses served directly by the web server (`x-accel-redirect`, `x-sendfile`) are refused with `500 unsupported_response`.
 - Store session bindings encrypted at rest; treat an undecryptable binding as absent.

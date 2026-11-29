@@ -12,9 +12,9 @@ use Throwable;
  * Configure Redis with persistence and the "noeviction" policy (SPEC 13.4).
  *
  * Key prefixes: the $prefix argument is applied in code to every key, including the keys passed to EVAL.
- * A client-level prefix is also honoured for EVAL: predis prefixes EVAL keys itself, and for phpredis, whose
- * OPT_PREFIX does not apply to EVAL keys, the store applies it with Redis::_prefix(). Commands and scripts therefore
- * always reach the same keys.
+ * A client-level prefix (predis "prefix", phpredis OPT_PREFIX) is applied by the client itself to commands and to
+ * the declared EVAL keys alike, so commands and scripts always reach the same keys (verified against Redis 7 with
+ * predis 2 and phpredis 6.3). A phpredis serializer or compression option is undone on values read by scripts.
  */
 final class RedisNonceStore implements NonceStore
 {
@@ -86,6 +86,10 @@ final class RedisNonceStore implements NonceStore
                 $value = $this->client->eval(self::TAKE_SCRIPT, [$this->evalKey($key)], 1);
                 if ($value === false && $this->lastError() !== null) {
                     throw new NonceStoreException('nonce store unavailable');
+                }
+                if (is_string($value) && $this->packs()) {
+                    // SET went through the client's serializer/compression; script results do not.
+                    $value = method_exists($this->client, '_unpack') ? $this->client->_unpack($value) : $this->client->_unserialize($value);
                 }
             }
         } catch (NonceStoreException $e) {
@@ -164,13 +168,23 @@ final class RedisNonceStore implements NonceStore
     }
 
     /**
-     * EVAL key for phpredis: OPT_PREFIX is applied to commands but not to script keys, so apply it here.
+     * EVAL key: the store prefix only. Both clients apply their own prefix (predis "prefix", phpredis OPT_PREFIX)
+     * to the declared script keys themselves, as the integration tests against a real server show.
      */
     private function evalKey(string $key): string
     {
-        $key = $this->prefix . $key;
+        return $this->prefix . $key;
+    }
 
-        return method_exists($this->client, '_prefix') ? (string) $this->client->_prefix($key) : $key;
+    /**
+     * Whether phpredis serializes or compresses values written by plain commands.
+     */
+    private function packs(): bool
+    {
+        $serializer = $this->client->getOption(\Redis::OPT_SERIALIZER);
+        $compression = defined('Redis::OPT_COMPRESSION') ? $this->client->getOption(\Redis::OPT_COMPRESSION) : 0;
+
+        return (int) $serializer !== 0 || (int) $compression !== 0;
     }
 
     private function lastError(): ?string
