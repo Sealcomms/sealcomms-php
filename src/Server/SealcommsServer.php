@@ -9,7 +9,9 @@ use Psr\EventDispatcher\EventDispatcherInterface;
 use Psr\Log\LoggerInterface;
 use Sealcomms\Config\Config;
 use Sealcomms\Config\TransportState;
+use Sealcomms\Incident\FileIncidentStateStore;
 use Sealcomms\Incident\IncidentEmitter;
+use Sealcomms\Incident\IncidentStateStore;
 use Sealcomms\Incident\IncidentEvent;
 use Sealcomms\Incident\IncidentType;
 use Sealcomms\RateLimit\InMemoryRateLimiter;
@@ -24,8 +26,6 @@ use Sealcomms\Time\SystemClock;
  */
 final class SealcommsServer
 {
-    private static bool $disableAttemptReported = false;
-
     public readonly ClockInterface $clock;
     public readonly IncidentEmitter $incidents;
     public readonly RateLimiter $rateLimiter;
@@ -52,9 +52,14 @@ final class SealcommsServer
         ?InputNormalizer $normalizer = null,
         ?FileResponseInspector $inspector = null,
         ?LoggerInterface $logger = null,
+        ?IncidentStateStore $incidentState = null,
     ) {
         $this->clock = $clock ?? new SystemClock();
-        $this->incidents = new IncidentEmitter($events, $logger);
+        $this->incidents = new IncidentEmitter(
+            $events,
+            $logger,
+            $incidentState ?? FileIncidentStateStore::forScope('sealcomms:' . ($config->transportKey?->keyId ?? 'none') . ':' . __DIR__),
+        );
         $this->rateLimiter = $rateLimiter ?? ($store !== null ? new NonceStoreRateLimiter($store, $this->clock) : new InMemoryRateLimiter($this->clock));
         $this->normalizer = $normalizer ?? new DefaultInputNormalizer();
         $this->inspector = $inspector ?? new DefaultFileResponseInspector();
@@ -65,8 +70,8 @@ final class SealcommsServer
         $this->clientIncidents = new ClientIncidentService($config, $this->rateLimiter, $this->incidents);
         $this->replay = $store !== null ? new ReplayGuard($store, $config->replayTtl, $this->incidents) : null;
 
-        if ($config->productionDisableAttempt && !self::$disableAttemptReported) {
-            self::$disableAttemptReported = true;
+        if ($config->productionDisableAttempt) {
+            // Throttled through the shared incident state, so it is not repeated on every request.
             $this->incidents->emit(new IncidentEvent(IncidentType::ProductionDisableAttempt, null, true, null, null, ['reason' => 'SEALCOMMS_ENABLED is false in production']));
         }
     }
@@ -87,10 +92,9 @@ final class SealcommsServer
     }
 
     /**
-     * @internal resets the once-per-process guard (tests)
+     * @deprecated the once-only guard now lives in the incident state store; kept for compatibility, does nothing
      */
     public static function resetProcessState(): void
     {
-        self::$disableAttemptReported = false;
     }
 }
