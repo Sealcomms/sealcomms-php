@@ -31,6 +31,7 @@ final class ClientIncidentService
 
     /**
      * Pre-login report: 202 {} on success, 422 on invalid input, 429 beyond the rate limit (nothing recorded).
+     * Every attempt counts toward the limit, valid or not.
      *
      * @throws SealcommsException replay_store_unavailable when the limiter's store fails
      */
@@ -66,14 +67,14 @@ final class ClientIncidentService
      */
     public function session(mixed $data, string $sessionId, IncidentContext $context): array
     {
+        if (!$this->allow('sealcomms:session-report:' . $sessionId, $this->config->sessionReportsPerMinute)) {
+            return [429, ['error' => 'rate_limited']];
+        }
         $code = is_array($data) ? ($data['code'] ?? null) : null;
         $path = is_array($data) ? ($data['path'] ?? null) : null;
         if (!is_string($code) || !in_array($code, self::SESSION_CODES, true)
-            || ($path !== null && (!is_string($path) || mb_strlen($path) > 255))) {
+            || ($path !== null && (!is_string($path) || preg_match('/^.{0,255}$/su', $path) !== 1))) {
             return [422, ['error' => 'invalid_report']];
-        }
-        if (!$this->allow('sealcomms:session-report:' . $sessionId, $this->config->sessionReportsPerMinute)) {
-            return [429, ['error' => 'rate_limited']];
         }
         $reported = $path === null ? null : explode('?', $path, 2)[0];
         $this->incidents->emit(new IncidentEvent(

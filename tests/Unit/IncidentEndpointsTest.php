@@ -40,7 +40,7 @@ final class IncidentEndpointsTest extends TestCase
 
     public function testSessionReportsAreSealed(): void
     {
-        $h = new Harness(['session_reports_per_minute' => 1]);
+        $h = new Harness(['session_reports_per_minute' => 2]);
         $binding = $h->login('tok')['binding'];
         $ok = $h->sealed('tok', $binding, 'POST', '/sealcomms/incidents', ['code' => 'rid_mismatch', 'path' => '/api/v1/notes?secret=1']);
         self::assertSame(200, $ok['response']->getStatusCode());
