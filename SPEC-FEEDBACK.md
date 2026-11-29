@@ -71,3 +71,7 @@ Also changed in 1.2.0 and implemented:
    - Startup is never blocked by a foreign directory. Suggest that the spec recommend an explicit directory in production.
 2. **Claim race in the file state store (R4).** Claims and releases now hold an exclusive `flock()` on a per-key lock file. The check of an expired key and its rewrite (temporary file plus `rename()`) cannot interleave, and a test with 10 processes shows exactly one winner.
 3. **ext-posix missing.** The owner cannot be verified, so the store refuses the directory unless `incident_state_trust_owner` is set.
+
+## Implementing 1.4.2
+
+- `api_mount` is the spec key; the earlier `mount_path` stays a deprecated alias. The mechanism endpoints are also treated as relative to the mount: a request outside it is never a details, handshake or incident endpoint. The middleware should be mounted on the API prefix anyway (1.4.1, R3).

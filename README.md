@@ -2,7 +2,7 @@
 
 Framework-agnostic PHP core of **Sealcomms** (`sealcomms-v1`): end-to-end sealed transport between a browser, an optional BFF and a PHP API, built on libsodium (X25519, XSalsa20-Poly1305, Ed25519, BLAKE2b).
 
-The protocol is defined in [`sealcomms-spec`](../sealcomms-spec) (`SPEC.md`, draft 1.4.1). This package implements the server side (configuration, handshake, details statement, request opening, replay protection, response sealing, files, incidents), a PSR-15 middleware, a BFF route signer and the client-side checks for PHP clients. It has no framework, storage or notification code: everything host-specific goes through small interfaces.
+The protocol is defined in [`sealcomms-spec`](../sealcomms-spec) (`SPEC.md`, draft 1.4.2). This package implements the server side (configuration, handshake, details statement, request opening, replay protection, response sealing, files, incidents), a PSR-15 middleware, a BFF route signer and the client-side checks for PHP clients. It has no framework, storage or notification code: everything host-specific goes through small interfaces.
 
 - PHP >= 8.2 with `ext-sodium`
 - Runtime dependencies: PSR interfaces only (`psr/http-message`, `psr/http-server-middleware`, `psr/http-factory`, `psr/event-dispatcher`, `psr/clock`, `psr/log`)
@@ -47,7 +47,7 @@ Non-environment options (third argument of `fromEnv`, or keys of `fromArray`):
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `endpoints` | `details`, `handshake`, `client_incidents`, `incidents` under `/sealcomms/` | Endpoint paths, relative to `mount_path`. |
-| `mount_path` | `''` | Prefix removed from request paths before matching endpoints and route patterns (e.g. `/api`). |
+| `api_mount` | `''` | API mount path (e.g. `/api`). Endpoint paths, `excluded_routes`, `handshake_routes` and `published_exclusions` are relative to it (SPEC 4.7): `/public/hook` means `/api/public/hook`; a path outside the mount matches none of them. `bff_routes` is not affected (browser side: the browser route; API side: the full signed API path). `mount_path` is a deprecated alias. |
 | `handshake_routes` | `[]` | Routes that consume a handshake (login, password reset, ...). |
 | `excluded_routes` | `[]` | Routes outside the mechanism; must equal the client's list. |
 | `password_fields` | `password`, `password_confirmation`, `current_password`, `new_password` | Never altered by input normalization, at any depth. |
@@ -60,7 +60,7 @@ Non-environment options (third argument of `fromEnv`, or keys of `fromArray`):
 | `host_store_identities` | `[]` | Connection identities of the host's cache, session and queue stores, for the dedication check. |
 | `handshake_server_time` | `true` | Add `server_time` to a 2xx JSON-object response of a handshake route that lacks it. The middleware option of the same name overrides it. |
 
-Route patterns (SPEC 4.6): a pattern starting with `/` matches only request paths, any other only route names (through the middleware's `route_name_resolver`). `*` matches one non-empty segment, `**` (at most one per pattern) zero or more segments, `{name}` one captured segment (meaningful in `bff_routes`; it never captures `.`, `..`, `%2F`, `%5C`, `%2E`, backslashes or control characters). Matching is linear (head and tail, no backtracking). Paths are limited to 2048 bytes and 64 segments, route names to 256 bytes and 64 segments; a longer request is refused with `414 route_too_long` before any exclusion matching. An invalid pattern (control characters, two `**`, over the limits) makes the server `misconfigured`. Without BFF clients, every `published_exclusions` entry must be covered by `excluded_routes`.
+Route patterns (SPEC 4.6): a pattern starting with `/` matches only request paths, any other only route names (through the middleware's `route_name_resolver`). `*` matches one non-empty segment, `**` (at most one per pattern) zero or more segments, `{name}` one captured segment (meaningful in `bff_routes`; it never captures `.`, `..`, `%2F`, `%5C`, `%2E`, backslashes or control characters). Matching is linear (head and tail, no backtracking). Paths are limited to 2048 bytes and 64 segments, route names to 256 bytes and 64 segments; a longer request is refused with `414 route_too_long` before any exclusion matching. An invalid pattern (control characters, two `**`, over the limits) makes the server `misconfigured`. Every `published_exclusions` entry must be covered by `excluded_routes` (both relative to `api_mount`).
 
 State: `$config->state($store)` is `secure`, `plain` (disabled) or `misconfigured`.
 
@@ -197,7 +197,7 @@ For request bodies, `RequestSealer::sealBody()` follows the carrier rules of SPE
 
 ## PHP clients
 
-`Client\DetailsDecider`, `Client\HandshakeVerifier`, `Client\RequestSealer`, `Client\ResponseOpener` and `Client\SessionSnapshot` implement the client checks of SPEC 8 for server-to-server callers and tests. Pinned keys come from build-time configuration (8.10). Unsigned answers are accepted only with no pins and `$dev = true` (last argument of `decide()` / `verify()`). `ResponseOpener` requires HTTP 200; read the host status and the sealed headers with `OpenedResponse::status()` / `headers()`; never trust wire headers. `PlainRouting::allowed()` decides whether a route may be sent in plain (local and verified published exclusions).
+`Client\DetailsDecider`, `Client\HandshakeVerifier`, `Client\RequestSealer`, `Client\ResponseOpener` and `Client\SessionSnapshot` implement the client checks of SPEC 8 for server-to-server callers and tests. Pinned keys come from build-time configuration (8.10). Unsigned answers are accepted only with no pins and `$dev = true` (last argument of `decide()` / `verify()`). `ResponseOpener` requires HTTP 200; read the host status and the sealed headers with `OpenedResponse::status()` / `headers()`; never trust wire headers. `PlainRouting::allowedUnder($apiBase, ...)` decides whether a route may be sent in plain (local and verified published exclusions, relative to the `apiBase` path; a path outside it is never plain).
 
 ## Security notes
 
