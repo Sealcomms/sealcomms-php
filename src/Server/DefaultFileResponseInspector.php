@@ -1,0 +1,94 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Sealcomms\Server;
+
+use Psr\Http\Message\ResponseInterface;
+
+/**
+ * A 2xx response is a download when it is an attachment or its non-empty body is not JSON (SPEC 7.5).
+ */
+final class DefaultFileResponseInspector implements FileResponseInspector
+{
+    public function inspect(ResponseInterface $response): ?DownloadSource
+    {
+        $status = $response->getStatusCode();
+        if ($status < 200 || $status > 299) {
+            return null;
+        }
+        $disposition = $response->getHeaderLine('content-disposition');
+        $attachment = stripos($disposition, 'attachment') !== false;
+        if (!$attachment) {
+            $body = $response->getBody();
+            if ($body->getSize() === 0) {
+                return null;
+            }
+            $text = self::contents($response);
+            if ($text === '' || ResponseBody::isJson($response->getHeaderLine('content-type'), $text)) {
+                return null;
+            }
+        }
+        $type = trim(explode(';', $response->getHeaderLine('content-type'))[0]);
+
+        return new StreamDownloadSource(
+            $response->getBody(),
+            self::filename($disposition),
+            $type !== '' ? $type : 'application/octet-stream',
+            self::etag($response->getHeaderLine('etag')),
+        );
+    }
+
+    public static function filename(string $disposition): ?string
+    {
+        if ($disposition === '') {
+            return null;
+        }
+        if (preg_match("/filename\\*\\s*=\\s*([^']*)'[^']*'([^;]+)/i", $disposition, $m) === 1) {
+            $name = rawurldecode(trim($m[2]));
+            if (strtolower(trim($m[1])) !== 'utf-8' && function_exists('mb_convert_encoding')) {
+                $name = (string) mb_convert_encoding($name, 'UTF-8', 'ISO-8859-1');
+            }
+
+            return $name !== '' ? $name : null;
+        }
+        if (preg_match('/filename\s*=\s*"((?:[^"\\\\]|\\\\.)*)"/i', $disposition, $m) === 1) {
+            $name = stripslashes($m[1]);
+
+            return $name !== '' ? $name : null;
+        }
+        if (preg_match('/filename\s*=\s*([^;\s]+)/i', $disposition, $m) === 1) {
+            return $m[1];
+        }
+
+        return null;
+    }
+
+    private static function etag(string $header): ?string
+    {
+        $header = trim($header);
+        if ($header === '') {
+            return null;
+        }
+        if (str_starts_with($header, 'W/')) {
+            $header = substr($header, 2);
+        }
+        $header = trim($header, '"');
+
+        return $header !== '' ? $header : null;
+    }
+
+    private static function contents(ResponseInterface $response): string
+    {
+        $body = $response->getBody();
+        if ($body->isSeekable()) {
+            $body->rewind();
+            $text = $body->getContents();
+            $body->rewind();
+
+            return $text;
+        }
+
+        return (string) $body;
+    }
+}
