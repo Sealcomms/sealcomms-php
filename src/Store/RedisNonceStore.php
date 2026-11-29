@@ -10,6 +10,11 @@ use Throwable;
 /**
  * Shared nonce store on Redis (SET NX EX, atomic get-and-delete), through predis or phpredis.
  * Configure Redis with persistence and the "noeviction" policy (SPEC 13.4).
+ *
+ * Key prefixes: the $prefix argument is applied in code to every key, including the keys passed to EVAL.
+ * A client-level prefix is also honoured for EVAL: predis prefixes EVAL keys itself, and for phpredis, whose
+ * OPT_PREFIX does not apply to EVAL keys, the store applies it with Redis::_prefix(). Commands and scripts therefore
+ * always reach the same keys.
  */
 final class RedisNonceStore implements NonceStore
 {
@@ -78,7 +83,7 @@ final class RedisNonceStore implements NonceStore
             if ($this->predis) {
                 $value = $this->client->eval(self::TAKE_SCRIPT, 1, $this->prefix . $key);
             } else {
-                $value = $this->client->eval(self::TAKE_SCRIPT, [$this->prefix . $key], 1);
+                $value = $this->client->eval(self::TAKE_SCRIPT, [$this->evalKey($key)], 1);
                 if ($value === false && $this->lastError() !== null) {
                     throw new NonceStoreException('nonce store unavailable');
                 }
@@ -97,7 +102,7 @@ final class RedisNonceStore implements NonceStore
         try {
             $value = $this->predis
                 ? $this->client->eval(self::INCREMENT_SCRIPT, 1, $this->prefix . $key, (string) $delta, (string) $ttlSeconds)
-                : $this->client->eval(self::INCREMENT_SCRIPT, [$this->prefix . $key, (string) $delta, (string) $ttlSeconds], 1);
+                : $this->client->eval(self::INCREMENT_SCRIPT, [$this->evalKey($key), (string) $delta, (string) $ttlSeconds], 1);
         } catch (Throwable $e) {
             throw new NonceStoreException('nonce store unavailable', 0, $e);
         }
@@ -156,6 +161,16 @@ final class RedisNonceStore implements NonceStore
         }
 
         return $this->policy;
+    }
+
+    /**
+     * EVAL key for phpredis: OPT_PREFIX is applied to commands but not to script keys, so apply it here.
+     */
+    private function evalKey(string $key): string
+    {
+        $key = $this->prefix . $key;
+
+        return method_exists($this->client, '_prefix') ? (string) $this->client->_prefix($key) : $key;
     }
 
     private function lastError(): ?string
