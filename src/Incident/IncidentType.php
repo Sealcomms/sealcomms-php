@@ -14,6 +14,8 @@ enum IncidentType: string
     case ReplayStoreUnavailable = 'replay_store_unavailable';
     case RouteSignatureInvalid = 'route_signature_invalid';
     case RouteSignatureMissing = 'route_signature_missing';
+    case RouteNotAllowed = 'route_not_allowed';
+    case BffClientMismatch = 'bff_client_mismatch';
     case Replayed = 'replayed';
     case HandshakeInvalid = 'handshake_invalid';
     case HandshakeRateLimited = 'handshake_rate_limited';

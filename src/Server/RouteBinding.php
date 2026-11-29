@@ -8,6 +8,7 @@ use Sealcomms\Crypto\RouteSignature;
 use Sealcomms\Error\ErrorCode;
 use Sealcomms\Error\SealcommsException;
 use Sealcomms\Protocol;
+use Sealcomms\Route\BffRouteAllowlist;
 use Sealcomms\Route\PathNormalizer;
 use Sealcomms\Route\QueryNormalizer;
 
@@ -18,20 +19,31 @@ final class RouteBinding
 {
     /**
      * @param array<string, string> $bffSecrets client id => secret
+     * @param BffRouteAllowlist|null $allowlist null allows every route pair
+     * @param bool $sessionRequest true for a session request: the BFF client must equal $sessionBffClient
+     * @param string|null $sessionBffClient the client bound to the session at login (null = direct)
      *
-     * @return bool whether the request came through a verified BFF
+     * @return string|null the verified BFF client id, or null for a direct request
      *
-     * @throws SealcommsException route_signature_required | route_signature | route_mismatch
+     * @throws SealcommsException route_signature_required | route_signature | route_not_allowed | client_mismatch | route_mismatch
      */
-    public static function check(OpenedPayload $opened, RouteRequest $request, array $bffSecrets, bool $requireRouteSignature, int $now): bool
-    {
+    public static function check(
+        OpenedPayload $opened,
+        RouteRequest $request,
+        array $bffSecrets,
+        bool $requireRouteSignature,
+        int $now,
+        ?BffRouteAllowlist $allowlist = null,
+        bool $sessionRequest = false,
+        ?string $sessionBffClient = null,
+    ): ?string {
         $method = $request->method;
         $path = PathNormalizer::normalize($request->path);
         $route = $request->header(Protocol::HEADER_ROUTE);
         if ($requireRouteSignature && $route === null) {
             throw SealcommsException::of(ErrorCode::RouteSignatureRequired);
         }
-        $viaBff = false;
+        $client = null;
         if ($route !== null) {
             $ok = RouteSignature::verify(
                 $bffSecrets,
@@ -46,10 +58,16 @@ final class RouteBinding
             if (!$ok) {
                 throw SealcommsException::of(ErrorCode::RouteSignature);
             }
+            $client = (string) $request->header(Protocol::HEADER_CLIENT);
+            if ($allowlist !== null && !$allowlist->allows($client, $route, $method, $path)) {
+                throw SealcommsException::of(ErrorCode::RouteNotAllowed);
+            }
             $parts = explode(' ', $route, 2);
             $method = $parts[0];
             $path = PathNormalizer::normalize($parts[1] ?? '');
-            $viaBff = true;
+        }
+        if ($sessionRequest && $client !== $sessionBffClient) {
+            throw SealcommsException::of(ErrorCode::ClientMismatch);
         }
         if (strtoupper($opened->method()) !== strtoupper($method)
             || PathNormalizer::normalize($opened->path()) !== $path
@@ -57,6 +75,6 @@ final class RouteBinding
             throw SealcommsException::of(ErrorCode::RouteMismatch);
         }
 
-        return $viaBff;
+        return $client;
     }
 }

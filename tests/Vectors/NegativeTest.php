@@ -8,6 +8,8 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Sealcomms\Client\DetailsDecider;
 use Sealcomms\Client\HandshakeVerifier;
+use Sealcomms\Client\PlainRouting;
+use Sealcomms\Route\BffRouteAllowlist;
 use Sealcomms\Client\ResponseOpener;
 use Sealcomms\Client\SessionSnapshot;
 use Sealcomms\Crypto\FileBlocks;
@@ -26,7 +28,7 @@ final class NegativeTest extends TestCase
 {
     public function testEveryKindIsCovered(): void
     {
-        $known = ['open_request', 'open_response', 'verify_handshake', 'binding', 'details_decision', 'state_change', 'open_blocks', 'segment_bounds', 'manifest_check'];
+        $known = ['open_request', 'open_response', 'verify_handshake', 'binding', 'details_decision', 'state_change', 'open_blocks', 'segment_bounds', 'manifest_check', 'plain_allowed'];
         foreach (Vectors::load('negative.json')['cases'] as $c) {
             self::assertContains($c['kind'], $known, $c['name']);
         }
@@ -51,6 +53,9 @@ final class NegativeTest extends TestCase
                 $c['bff_secrets'] ?? [],
                 $c['require_route_signature'] ?? false,
                 $c['now'],
+                isset($c['bff_routes']) ? new BffRouteAllowlist($c['bff_routes']) : null,
+                array_key_exists('session_bff_client', $c),
+                $c['session_bff_client'] ?? null,
             );
         } catch (SealcommsException $e) {
             $error = $e->errorCode->value;
@@ -73,11 +78,14 @@ final class NegativeTest extends TestCase
     {
         $error = null;
         try {
-            ResponseOpener::open(hex2bin($c['binding_hex']), $c['payload'], $c['now'], $c['request']['nonce_b64'], $c['request']['method'], $c['request']['path'], $c['http_status']);
+            $opened = ResponseOpener::open(hex2bin($c['binding_hex']), $c['payload'], $c['now'], $c['request']['nonce_b64'], $c['request']['method'], $c['request']['path'], $c['http_status']);
         } catch (ClientException $e) {
             $error = $e->error->value;
         }
         self::assertSame($c['expect']['error'] ?? null, $error);
+        if (isset($c['expect']['status'])) {
+            self::assertSame($c['expect']['status'], $opened->status());
+        }
     }
 
     public static function verifyHandshake(): iterable
@@ -169,6 +177,17 @@ final class NegativeTest extends TestCase
             $error = $e->errorCode->value;
         }
         self::assertSame($c['expect']['error'] ?? null, $error);
+    }
+
+    public static function plainAllowed(): iterable
+    {
+        return Vectors::cases('negative.json', 'plain_allowed');
+    }
+
+    #[DataProvider('plainAllowed')]
+    public function testPlainAllowed(array $c): void
+    {
+        self::assertSame($c['expect']['allowed'], PlainRouting::allowed($c['published'], $c['local'], $c['path']));
     }
 
     public static function openBlocks(): iterable

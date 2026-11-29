@@ -5,15 +5,16 @@ declare(strict_types=1);
 namespace Sealcomms\Route;
 
 /**
- * Route patterns with "*" as the only wildcard (SPEC 4.1, NOTES 2.5).
- *
- * A pattern starting with "/" is a path glob matched against the normalized request path.
- * Any other pattern matches the route name, or the path without its leading "/".
+ * A route list (SPEC 4.6): path patterns match only request paths, name patterns only route names.
+ * Invalid patterns are collected in $invalid (the configuration is then misconfigured) and never match.
  */
 final class RoutePatterns
 {
-    /** @var list<array{regex: string, path: bool}> */
+    /** @var list<RoutePattern> */
     private readonly array $compiled;
+
+    /** @var list<string> */
+    public readonly array $invalid;
 
     /**
      * @param list<string> $patterns
@@ -21,37 +22,46 @@ final class RoutePatterns
     public function __construct(public readonly array $patterns)
     {
         $compiled = [];
+        $invalid = [];
         foreach ($patterns as $pattern) {
-            $pattern = trim($pattern);
-            if ($pattern === '') {
-                continue;
+            try {
+                $compiled[] = RoutePattern::compile(trim($pattern));
+            } catch (InvalidRoutePatternException) {
+                $invalid[] = $pattern;
             }
-            $isPath = str_starts_with($pattern, '/');
-            if ($isPath) {
-                $pattern = PathNormalizer::normalize($pattern);
-            }
-            $compiled[] = ['regex' => '#^' . str_replace('\*', '.*', preg_quote($pattern, '#')) . '$#s', 'path' => $isPath];
         }
         $this->compiled = $compiled;
+        $this->invalid = $invalid;
     }
 
     public function matches(string $path, ?string $routeName = null): bool
     {
-        $path = PathNormalizer::normalize($path);
-        $relative = ltrim($path, '/');
-        foreach ($this->compiled as $c) {
-            if ($c['path']) {
-                if (preg_match($c['regex'], $path) === 1) {
-                    return true;
-                }
-                continue;
-            }
-            if (preg_match($c['regex'], $relative) === 1 || ($routeName !== null && $routeName !== '' && preg_match($c['regex'], $routeName) === 1)) {
+        foreach ($this->compiled as $pattern) {
+            if ($pattern->isPath ? $pattern->matchesPath($path) : ($routeName !== null && $routeName !== '' && $pattern->match($routeName, false) !== null)) {
                 return true;
             }
         }
 
         return false;
+    }
+
+    public function matchesPath(string $path): bool
+    {
+        return $this->matches($path, null);
+    }
+
+    /**
+     * True when every valid pattern is a path pattern.
+     */
+    public function pathsOnly(): bool
+    {
+        foreach ($this->compiled as $pattern) {
+            if (!$pattern->isPath) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     public function isEmpty(): bool
