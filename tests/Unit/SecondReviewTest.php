@@ -77,8 +77,7 @@ final class SecondReviewTest extends TestCase
         $uncovered = $base + ['published_exclusions' => ['/api/v1/public/**'], 'excluded_routes' => ['/api/v1/public/links']];
         self::assertSame(TransportState::Misconfigured, Config::fromArray($uncovered, false)->state(new InMemoryNonceStore()));
         $withBff = Config::fromArray($uncovered + ['bff_clients' => ['web' => str_repeat('w', 32)]], false);
-        self::assertSame(TransportState::Secure, $withBff->state(new InMemoryNonceStore()));
-        self::assertStringContainsString('not all covered', implode("\n", $withBff->warnings()));
+        self::assertSame(TransportState::Misconfigured, $withBff->state(new InMemoryNonceStore()), 'the coverage check always runs (SPEC 4.7)');
         self::assertSame(TransportState::Secure, Config::fromArray($base + ['published_exclusions' => ['/api/v1/public/links'], 'excluded_routes' => ['/api/v1/public/**']], false)->state(new InMemoryNonceStore()));
     }
 

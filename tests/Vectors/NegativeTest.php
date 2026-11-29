@@ -196,7 +196,7 @@ final class NegativeTest extends TestCase
     #[DataProvider('plainAllowed')]
     public function testPlainAllowed(array $c): void
     {
-        self::assertSame($c['expect']['allowed'], PlainRouting::allowed($c['published'], $c['local'], $c['path']));
+        self::assertSame($c['expect']['allowed'], PlainRouting::allowedUnder($c['api_base'] ?? '', $c['published'], $c['local'], $c['path']));
     }
 
     public static function exclusionsCover(): iterable

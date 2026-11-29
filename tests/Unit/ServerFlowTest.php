@@ -415,10 +415,22 @@ final class ServerFlowTest extends TestCase
 
     public function testRequestInputCanUseMountPath(): void
     {
-        $h = new Harness(['mount_path' => '/api', 'handshake_routes' => ['/v1/auth/login']]);
-        self::assertSame(200, $h->send($h->request('GET', '/api/sealcomms/details'))->getStatusCode());
-        self::assertSame('secure', Harness::json($h->send($h->request('GET', '/api/sealcomms/details')))['sealcomms']['state']);
+        $h = new Harness(['api_mount' => '/api', 'handshake_routes' => ['/v1/auth/login'], 'excluded_routes' => ['/public/**'], 'published_exclusions' => ['/public/**']]);
+        $h->prefix = '/api';
+        self::assertSame('/api', $h->config->mountPath);
+        self::assertSame('secure', $h->details()['sealcomms']['state']);
+        self::assertSame(['/public/**'], $h->details()['sealcomms']['excluded_routes']);
         self::assertSame(200, $h->login('tok')['response']->getStatusCode());
+        // Lists are relative to api_mount: /api/public/x is excluded, /public/x (outside the mount) is not.
+        self::assertSame(200, $h->send($h->request('POST', '/api/public/x', ['content-type' => 'application/json'], '{"a":1}'))->getStatusCode());
+        self::assertSame(401, $h->send($h->request('POST', '/public/x', ['content-type' => 'application/json'], '{"a":1}'))->getStatusCode());
+        self::assertSame(401, $h->send($h->request('POST', '/apix/public/x', ['content-type' => 'application/json'], '{"a":1}'))->getStatusCode(), 'segment boundary');
+        // Mechanism endpoints are relative to the mount too.
+        self::assertSame(401, $h->send($h->request('GET', '/sealcomms/details'))->getStatusCode());
+        self::assertSame('/', $h->config->relativePath('/api'));
+        self::assertNull($h->config->relativePath('/other'));
+        $legacy = new Harness(['mount_path' => '/api']);
+        self::assertSame('/api', $legacy->config->mountPath, 'mount_path stays an alias');
     }
 
     public function testHandshakeServerTimeOption(): void

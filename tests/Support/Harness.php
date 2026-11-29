@@ -46,6 +46,9 @@ final class Harness
     public SealcommsMiddleware $middleware;
     public IncidentStateStore $incidentState;
 
+    /** API mount prefix used for the mechanism endpoints in requests. */
+    public string $prefix = '';
+
     /**
      * @param array<string, mixed> $config overrides of the default test configuration
      * @param array<string, mixed> $options middleware options
@@ -133,7 +136,7 @@ final class Harness
      */
     public function details(): array
     {
-        return self::json($this->send($this->request('GET', '/sealcomms/details')));
+        return self::json($this->send($this->request('GET', $this->prefix . '/sealcomms/details')));
     }
 
     /**
@@ -142,7 +145,7 @@ final class Harness
     public function handshake(?string $ip = null): array
     {
         $server = $ip !== null ? ['REMOTE_ADDR' => $ip] : [];
-        $response = $this->send($this->request('POST', '/sealcomms/handshake', [], null, $server));
+        $response = $this->send($this->request('POST', $this->prefix . '/sealcomms/handshake', [], null, $server));
         if ($response->getStatusCode() !== 200) {
             throw new \RuntimeException('handshake failed: ' . $response->getStatusCode() . ' ' . self::errorCode($response));
         }

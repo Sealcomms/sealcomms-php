@@ -45,6 +45,42 @@ final class RoutePatterns
         return false;
     }
 
+    /**
+     * Matching with the path made relative to the API mount (SPEC 4.7): a null path (outside the mount) matches no
+     * path pattern; name patterns still match the route name.
+     */
+    public function matchesRelative(?string $relativePath, ?string $routeName = null): bool
+    {
+        if ($relativePath !== null) {
+            return $this->matches($relativePath, $routeName);
+        }
+        foreach ($this->compiled as $pattern) {
+            if (!$pattern->isPath && $routeName !== null && $routeName !== '' && $pattern->match($routeName, false) !== null) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Path relative to $base (SPEC 4.7): $base stripped on a segment boundary ("/" when equal), null when outside;
+     * an empty base strips nothing.
+     */
+    public static function relativeTo(string $base, string $path): ?string
+    {
+        $base = rtrim($base, '/');
+        $path = PathNormalizer::normalize($path);
+        if ($base === '') {
+            return $path;
+        }
+        if ($path === $base) {
+            return '/';
+        }
+
+        return str_starts_with($path, $base . '/') ? substr($path, strlen($base)) : null;
+    }
+
     public function matchesPath(string $path): bool
     {
         return $this->matches($path, null);

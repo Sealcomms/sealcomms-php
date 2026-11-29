@@ -96,6 +96,7 @@ final class Config
     public readonly TrustedProxies $trustedProxies;
     /** @var array{details: string, handshake: string, client_incidents: string, incidents: string} */
     public readonly array $endpoints;
+    /** API mount path (config "api_mount"; "mount_path" is a deprecated alias), without trailing "/". */
     public readonly string $mountPath;
     public readonly RoutePatterns $handshakeRoutes;
     public readonly RoutePatterns $excludedRoutes;
@@ -160,8 +161,11 @@ final class Config
         }
 
         $this->endpoints = $this->parseEndpoints($values['endpoints'] ?? []);
-        $mount = $values['mount_path'] ?? '';
-        $this->mountPath = is_string($mount) ? rtrim($mount, '/') : '';
+        $mount = $values['api_mount'] ?? $values['mount_path'] ?? '';
+        $this->mountPath = is_string($mount) ? rtrim(trim($mount), '/') : '';
+        if ($this->mountPath !== '' && (!str_starts_with($this->mountPath, '/') || strpbrk($this->mountPath, '?*{}') !== false)) {
+            $this->problems[] = 'api_mount must be an absolute path without query or pattern characters';
+        }
         $this->handshakeRoutes = $this->patterns('handshake_routes', $values['handshake_routes'] ?? []);
         $this->excludedRoutes = $this->patterns('excluded_routes', $values['excluded_routes'] ?? []);
         $this->publishedExclusions = $this->patterns('published_exclusions', $values['published_exclusions'] ?? []);
@@ -175,12 +179,9 @@ final class Config
         $this->incidentStateDir = is_string($dir) && trim($dir) !== '' ? trim($dir) : null;
         $this->incidentStateTrustOwner = self::explicitlyTrue($values['incident_state_trust_owner'] ?? null);
         $this->handshakePrefixShares = $this->parseShares($values['handshake_prefix_shares'] ?? null);
+        // Both lists are relative to api_mount (SPEC 4.7), so the coverage check always applies.
         if (!$this->excludedRoutes->covers($this->publishedExclusions->patterns)) {
-            if ($this->bffClientIds === []) {
-                $this->problems[] = 'published_exclusions must be covered by excluded_routes (a published exclusion the server does not honour)';
-            } else {
-                $this->warnings[] = 'published_exclusions are not all covered by excluded_routes; check the BFF maps them to excluded API routes';
-            }
+            $this->problems[] = 'published_exclusions must be covered by excluded_routes (a published exclusion the server does not honour)';
         }
         $fields = $values['password_fields'] ?? self::DEFAULT_PASSWORD_FIELDS;
         $this->passwordFields = self::stringList($fields);
@@ -207,7 +208,7 @@ final class Config
 
     /**
      * Builds the configuration from SEALCOMMS_* variables plus the non-environment options
-     * (endpoints, mount_path, handshake_routes, excluded_routes, password_fields, handshake_server_time,
+     * (endpoints, api_mount, handshake_routes, excluded_routes, password_fields, handshake_server_time,
      * published_exclusions, response_headers, bff_routes, host_store_identities, environment).
      *
      * @param array<string, mixed> $env
@@ -329,6 +330,14 @@ final class Config
         }
 
         return $this->isConfigured($store) ? TransportState::Secure : TransportState::Misconfigured;
+    }
+
+    /**
+     * Request path relative to api_mount (SPEC 4.7), or null when it lies outside the mount.
+     */
+    public function relativePath(string $path): ?string
+    {
+        return RoutePatterns::relativeTo($this->mountPath, $path);
     }
 
     public function segmentSize(): int

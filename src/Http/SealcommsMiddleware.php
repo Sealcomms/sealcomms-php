@@ -92,7 +92,7 @@ final class SealcommsMiddleware implements MiddlewareInterface
         $method = strtoupper($request->getMethod());
         $endpoints = $config->endpoints;
 
-        $endpoint = array_search($appPath, $endpoints, true);
+        $endpoint = $appPath === null ? false : array_search($appPath, $endpoints, true);
         if ($endpoint === 'details' || $endpoint === 'handshake' || $endpoint === 'client_incidents') {
             if ($this->serveEndpoints) {
                 $served = $this->serveEndpoint($endpoint, $method, $request, $rawPath);
@@ -118,7 +118,7 @@ final class SealcommsMiddleware implements MiddlewareInterface
 
             return $this->error(SealcommsException::of(ErrorCode::RouteTooLong), $short);
         }
-        if ($config->excludedRoutes->matches($appPath, $routeName)) {
+        if ($config->excludedRoutes->matchesRelative($appPath, $routeName)) {
             return $handler->handle($request);
         }
         if ($this->server->state() === TransportState::Misconfigured) {
@@ -143,13 +143,13 @@ final class SealcommsMiddleware implements MiddlewareInterface
         RequestHandlerInterface $handler,
         string $rawPath,
         string $rawQuery,
-        string $appPath,
+        ?string $appPath,
         ?string $routeName,
         IncidentContext &$context,
         TempFiles $temp,
     ): ResponseInterface {
         $config = $this->server->config;
-        $handshakeRoute = $config->handshakeRoutes->matches($appPath, $routeName);
+        $handshakeRoute = $config->handshakeRoutes->matchesRelative($appPath, $routeName);
         $json = CarrierSelector::readJson($request);
         $session = null;
 
@@ -445,15 +445,12 @@ final class SealcommsMiddleware implements MiddlewareInterface
         return $out;
     }
 
-    private function appPath(string $rawPath): string
+    /**
+     * Path relative to api_mount (SPEC 4.7); null outside the mount, where no path pattern or endpoint matches.
+     */
+    private function appPath(string $rawPath): ?string
     {
-        $path = PathNormalizer::normalize($rawPath);
-        $mount = $this->server->config->mountPath;
-        if ($mount !== '' && ($path === $mount || str_starts_with($path, $mount . '/'))) {
-            $path = substr($path, strlen($mount));
-        }
-
-        return $path === '' ? '/' : $path;
+        return $this->server->config->relativePath($rawPath);
     }
 
     private function routeName(ServerRequestInterface $request): ?string
