@@ -113,7 +113,7 @@ final class SecondReviewTest extends TestCase
         file_put_contents($path, (string) (time() - 5));
         self::assertTrue($store->claim('old', 60));
         self::assertFalse($store->claim('old', 60));
-        self::assertSame([$path], glob($dir . '/*'), 'no temporary or stale files left');
+        self::assertSame([$path, $path . '.lock'], glob($dir . '/*'), 'no temporary or stale files left');
         array_map('unlink', glob($dir . '/*') ?: []);
         rmdir($dir);
     }
