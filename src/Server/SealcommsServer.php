@@ -9,7 +9,7 @@ use Psr\EventDispatcher\EventDispatcherInterface;
 use Psr\Log\LoggerInterface;
 use Sealcomms\Config\Config;
 use Sealcomms\Config\TransportState;
-use Sealcomms\Incident\FileIncidentStateStore;
+use Sealcomms\Incident\IncidentStateStores;
 use Sealcomms\Incident\IncidentEmitter;
 use Sealcomms\Incident\IncidentStateStore;
 use Sealcomms\Incident\IncidentEvent;
@@ -58,7 +58,7 @@ final class SealcommsServer
         $this->incidents = new IncidentEmitter(
             $events,
             $logger,
-            $incidentState ?? FileIncidentStateStore::forScope('sealcomms:' . ($config->transportKey?->keyId ?? 'none') . ':' . __DIR__),
+            $incidentState ?? IncidentStateStores::default($config->incidentStateDir, $config->incidentStateTrustOwner, $logger, 'sealcomms:' . ($config->transportKey?->keyId ?? 'none')),
         );
         $this->rateLimiter = $rateLimiter ?? ($store !== null ? new NonceStoreRateLimiter($store, $this->clock) : new InMemoryRateLimiter($this->clock));
         $this->normalizer = $normalizer ?? new DefaultInputNormalizer();

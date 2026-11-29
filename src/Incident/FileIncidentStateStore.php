@@ -9,17 +9,16 @@ use RuntimeException;
 /**
  * Incident state in a local directory: shared by every PHP-FPM worker and request of the host, independent of Redis.
  *
- * The directory must belong to the process user with mode 0700; otherwise the store refuses to start (never falls
- * back to a shared directory). A claim writes a private temporary file and publishes it with link(), which fails when
- * the key exists, so exactly one caller holds it; an expired key is first moved away with rename(), which only one
- * caller can do.
+ * The directory must belong to the process user with mode 0700, otherwise the constructor throws. Ownership needs
+ * ext-posix; without it the store refuses unless $trustDirOwner is set. Every claim and release holds an exclusive
+ * flock() on a per-key lock file, so the read-check-write of an expired key cannot race: one caller holds a claim.
  */
 final class FileIncidentStateStore implements IncidentStateStore
 {
     /**
      * @throws RuntimeException when the directory cannot be created or is not private to the process user
      */
-    public function __construct(private readonly string $directory)
+    public function __construct(private readonly string $directory, bool $trustDirOwner = false)
     {
         if (!is_dir($directory)) {
             $old = umask(0077);
@@ -33,13 +32,17 @@ final class FileIncidentStateStore implements IncidentStateStore
         if (is_link($directory) || (fileperms($directory) & 0777) !== 0700) {
             throw new RuntimeException('sealcomms: the incident state directory must have mode 0700');
         }
-        if (function_exists('posix_geteuid') && fileowner($directory) !== posix_geteuid()) {
-            throw new RuntimeException('sealcomms: the incident state directory must belong to the process user');
+        if (function_exists('posix_geteuid')) {
+            if (fileowner($directory) !== posix_geteuid()) {
+                throw new RuntimeException('sealcomms: the incident state directory must belong to the process user');
+            }
+        } elseif (!$trustDirOwner) {
+            throw new RuntimeException('sealcomms: ext-posix is needed to verify the incident state directory owner (or set trust_dir_owner)');
         }
     }
 
     /**
-     * Private directory under the system temporary directory, one per application (keyed by $scope).
+     * @deprecated use IncidentStateStores::default(); kept for compatibility
      */
     public static function forScope(string $scope): self
     {
@@ -51,38 +54,52 @@ final class FileIncidentStateStore implements IncidentStateStore
     public function claim(string $key, int $ttlSeconds): bool
     {
         $path = $this->path($key);
-        $temp = $path . '.' . bin2hex(random_bytes(8)) . '.tmp';
-        if (@file_put_contents($temp, (string) (time() + max(1, $ttlSeconds))) === false) {
-            throw new RuntimeException('sealcomms: incident state directory is not writable');
-        }
-        try {
-            for ($attempt = 0; $attempt < 2; $attempt++) {
-                if (@link($temp, $path)) {
-                    return true;
-                }
-                $expires = @file_get_contents($path);
-                if ($expires === false) {
-                    continue;
-                }
-                if ((int) $expires > time()) {
-                    return false;
-                }
-                $stale = $path . '.' . bin2hex(random_bytes(8)) . '.stale';
-                if (!@rename($path, $stale)) {
-                    return false;
-                }
-                @unlink($stale);
+
+        return $this->locked($path, static function () use ($path, $ttlSeconds): bool {
+            $expires = @file_get_contents($path);
+            if ($expires !== false && (int) $expires > time()) {
+                return false;
+            }
+            $temp = $path . '.' . bin2hex(random_bytes(8)) . '.tmp';
+            if (@file_put_contents($temp, (string) (time() + max(1, $ttlSeconds))) === false || !@rename($temp, $path)) {
+                @unlink($temp);
+                throw new RuntimeException('sealcomms: incident state directory is not writable');
             }
 
-            return false;
-        } finally {
-            @unlink($temp);
-        }
+            return true;
+        });
     }
 
     public function release(string $key): bool
     {
-        return @unlink($this->path($key));
+        $path = $this->path($key);
+
+        return $this->locked($path, static fn (): bool => @unlink($path));
+    }
+
+    /**
+     * @template T
+     *
+     * @param callable(): T $action
+     *
+     * @return T
+     */
+    private function locked(string $path, callable $action): mixed
+    {
+        $lock = @fopen($path . '.lock', 'c');
+        if ($lock === false) {
+            throw new RuntimeException('sealcomms: cannot open the incident state lock');
+        }
+        try {
+            if (!flock($lock, LOCK_EX)) {
+                throw new RuntimeException('sealcomms: cannot lock the incident state');
+            }
+
+            return $action();
+        } finally {
+            flock($lock, LOCK_UN);
+            fclose($lock);
+        }
     }
 
     private function path(string $key): string
