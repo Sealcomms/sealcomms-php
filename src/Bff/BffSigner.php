@@ -9,6 +9,9 @@ use Psr\Http\Message\MessageInterface;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Sealcomms\Crypto\RouteSignature;
+use Sealcomms\Error\ErrorCode;
+use Sealcomms\Server\ErrorResponder;
+use Sealcomms\Server\PlainResponse;
 use Sealcomms\Encoding\Base64;
 use Sealcomms\Encoding\Json;
 use Sealcomms\Protocol;
@@ -55,24 +58,47 @@ final class BffSigner
     }
 
     /**
-     * Base64 nonce of the sealed payload carried by a browser request, or null when the request carries none
-     * (excluded or plain routes: no route headers are added then).
-     *
-     * Order: x-sealcomms-proof, JSON body "request", then x-sealcomms-nonce for multipart.
+     * Base64 nonce of the sealed payload carried by a browser request, or null when there is none
+     * or it does not decode. Use nonceOf() to tell the two apart.
      */
     public static function extractNonce(MessageInterface $request): ?string
     {
-        $proof = $request->getHeaderLine(Protocol::HEADER_PROOF);
-        if ($proof !== '') {
-            return self::nonceOfPayload($proof);
+        try {
+            return self::nonceOf($request);
+        } catch (InvalidCarrierException) {
+            return null;
         }
-        $type = strtolower($request->getHeaderLine('content-type'));
-        if (str_contains($type, 'multipart/form-data')) {
-            $raw = Base64::decodeLength(trim($request->getHeaderLine(Protocol::HEADER_NONCE)), Protocol::NONCE_BYTES);
+    }
 
-            return $raw === null ? null : Base64::encode($raw);
+    /**
+     * Base64 nonce of the sealed payload, or null when the request carries no sealed payload
+     * (excluded or plain routes: no route headers are added then).
+     *
+     * Order: x-sealcomms-proof, x-sealcomms-nonce for multipart, then the JSON body "request".
+     *
+     * @throws InvalidCarrierException a carrier is present but undecodable (bad base64, under 40 bytes,
+     *                                 a nonce header that is not 24 bytes, multipart without x-sealcomms-nonce)
+     */
+    public static function nonceOf(MessageInterface $request): ?string
+    {
+        if ($request->hasHeader(Protocol::HEADER_PROOF)) {
+            return self::nonceOfPayload($request->getHeaderLine(Protocol::HEADER_PROOF))
+                ?? throw new InvalidCarrierException('sealcomms: undecodable proof header');
         }
-        if (str_contains($type, 'json')) {
+        $type = strtolower(trim(explode(';', $request->getHeaderLine('content-type'))[0]));
+        if ($type === 'multipart/form-data') {
+            if ($request->hasHeader(Protocol::HEADER_NONCE)) {
+                $raw = Base64::decodeLength(trim($request->getHeaderLine(Protocol::HEADER_NONCE)), Protocol::NONCE_BYTES);
+
+                return $raw === null ? throw new InvalidCarrierException('sealcomms: nonce header is not 24 bytes') : Base64::encode($raw);
+            }
+            $fields = $request instanceof ServerRequestInterface ? $request->getParsedBody() : null;
+            if (is_array($fields) && !is_string($fields['request'] ?? null)) {
+                return null;
+            }
+            throw new InvalidCarrierException('sealcomms: multipart request without x-sealcomms-nonce');
+        }
+        if ($type === 'application/json' || str_ends_with($type, '+json')) {
             $body = null;
             if ($request instanceof ServerRequestInterface && is_array($request->getParsedBody())) {
                 $body = $request->getParsedBody();
@@ -87,11 +113,20 @@ final class BffSigner
                 }
             }
             if (is_array($body) && is_string($body['request'] ?? null)) {
-                return self::nonceOfPayload($body['request']);
+                return self::nonceOfPayload($body['request'])
+                    ?? throw new InvalidCarrierException('sealcomms: undecodable request payload');
             }
         }
 
         return null;
+    }
+
+    /**
+     * The clear 400 invalid_payload answer (SPEC 5.6) for an undecodable carrier.
+     */
+    public function invalidPayloadResponse(): PlainResponse
+    {
+        return ErrorResponder::body(ErrorCode::InvalidPayload, $this->clock->now()->getTimestamp());
     }
 
     public static function nonceOfPayload(string $payload): ?string
@@ -133,12 +168,16 @@ final class BffSigner
     /**
      * Signs the outgoing API request for a browser request, overwriting any incoming route headers.
      * Without a nonce the API request is returned with route headers removed.
+     * An undecodable carrier throws: answer invalidPayloadResponse() and do not call the API.
      *
      * @template T of RequestInterface
      *
      * @param T $apiRequest
      *
      * @return T
+     *
+     * @throws InvalidCarrierException
+     * @throws BffMisconfiguredException
      */
     public function sign(RequestInterface $apiRequest, MessageInterface $browserRequest, string $browserMethod, string $browserPath): RequestInterface
     {
@@ -146,7 +185,7 @@ final class BffSigner
             ->withoutHeader(Protocol::HEADER_CLIENT)
             ->withoutHeader(Protocol::HEADER_ROUTE)
             ->withoutHeader(Protocol::HEADER_ROUTE_SIGNATURE);
-        $nonce = self::extractNonce($browserRequest);
+        $nonce = self::nonceOf($browserRequest);
         if ($nonce === null) {
             return $apiRequest;
         }

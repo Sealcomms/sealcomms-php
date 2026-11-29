@@ -8,6 +8,7 @@ use Nyholm\Psr7\Request;
 use PHPUnit\Framework\TestCase;
 use Sealcomms\Bff\BffMisconfiguredException;
 use Sealcomms\Bff\BffSigner;
+use Sealcomms\Bff\InvalidCarrierException;
 use Sealcomms\Client\RequestSealer;
 use Sealcomms\Http\Attributes;
 use Sealcomms\Tests\Support\Harness;
@@ -117,5 +118,39 @@ final class BffTest extends TestCase
         $api = $signer->sign(new Request('GET', '/api/v1/public', ['x-sealcomms-route' => 'forged']), new Request('GET', '/public'), 'GET', '/public');
         self::assertFalse($api->hasHeader('x-sealcomms-route'), 'no nonce: no route headers, incoming ones removed');
         self::assertSame(['x-forwarded-host' => 'app.example.test:8443', 'x-forwarded-proto' => 'https', 'x-forwarded-for' => '203.0.113.9'], BffSigner::forwardedHeaders('App.Example.Test:8443', 'HTTPS', '203.0.113.9'));
+    }
+
+    public function testUndecodableCarriersAreRefusedByTheBff(): void
+    {
+        $short = base64_encode(random_bytes(39));
+        $cases = [
+            'bad proof' => new Request('GET', '/x', ['x-sealcomms-proof' => '***']),
+            'short proof' => new Request('GET', '/x', ['x-sealcomms-proof' => $short]),
+            'short json request' => new Request('POST', '/x', ['content-type' => 'application/json'], json_encode(['request' => $short])),
+            'bad nonce header' => new Request('POST', '/x', ['content-type' => 'multipart/form-data; boundary=a', 'x-sealcomms-nonce' => base64_encode('short')]),
+            'multipart without nonce' => new Request('POST', '/x', ['content-type' => 'multipart/form-data; boundary=a']),
+        ];
+        $signer = new BffSigner('web', self::WEB);
+        foreach ($cases as $name => $browser) {
+            try {
+                BffSigner::nonceOf($browser);
+                self::fail($name);
+            } catch (InvalidCarrierException) {
+                self::addToAssertionCount(1);
+            }
+            try {
+                $signer->sign(new Request('POST', '/api/x'), $browser, 'POST', '/x');
+                self::fail($name);
+            } catch (InvalidCarrierException) {
+                self::addToAssertionCount(1);
+            }
+        }
+        $plainMultipart = (new \Nyholm\Psr7\ServerRequest('POST', '/x', ['content-type' => 'multipart/form-data; boundary=a']))->withParsedBody(['title' => 'x']);
+        self::assertNull(BffSigner::nonceOf($plainMultipart), 'a multipart form without request is not a sealed carrier');
+
+        $answer = (new BffSigner('web', self::WEB, new FrozenClock(Harness::NOW)))->invalidPayloadResponse();
+        self::assertSame(400, $answer->status);
+        self::assertSame('invalid_payload', $answer->headers['x-sealcomms-error']);
+        self::assertSame(['sealcomms_error' => ['code' => 'invalid_payload', 'server_time' => '2026-11-29T12:34:56Z']], json_decode($answer->body, true));
     }
 }
