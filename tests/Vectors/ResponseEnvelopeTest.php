@@ -35,8 +35,9 @@ final class ResponseEnvelopeTest extends TestCase
         self::assertSame($c['plaintext'], $envelope->toJson());
         self::assertSame($c['payload'], SecretBox::seal($envelope->toJson(), $key, Base64::decode($c['nonce_b64'])));
 
-        $opened = ResponseOpener::open($binding, $c['payload'], $c['timestamp'], $c['request_nonce_b64'], $c['request_method'], $c['request_path'], $c['status']);
-        self::assertSame($c['status'], $opened->envelope['status']);
+        // Sealed JSON travels as HTTP 200; the envelope status is authoritative.
+        $opened = ResponseOpener::open($binding, $c['payload'], $c['timestamp'], $c['request_nonce_b64'], $c['request_method'], $c['request_path'], 200);
+        self::assertSame($c['status'], $opened->status());
         self::assertSame(json_decode($c['data_json'], true), $opened->data());
         if ($file !== null) {
             self::assertSame($c['file']['etag'], $opened->file()?->etag);

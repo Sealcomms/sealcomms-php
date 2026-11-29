@@ -22,8 +22,9 @@ final class DetailsDecider
      * @param mixed $response decoded details answer
      * @param list<string>|string $pinnedKeys
      * @param int $now the local, uncorrected clock
+     * @param bool $dev client dev mode: unsigned answers are accepted only without pins and with dev
      */
-    public static function decide(mixed $response, array|string $pinnedKeys, string $audience, int $now): DetailsDecision
+    public static function decide(mixed $response, array|string $pinnedKeys, string $audience, int $now, bool $dev = false): DetailsDecision
     {
         $unavailable = new DetailsDecision(DetailsDecision::UNAVAILABLE, false);
         $d = is_array($response) ? ($response['sealcomms'] ?? null) : null;
@@ -40,7 +41,7 @@ final class DetailsDecider
         $publicKey = $state === 'secure' ? $d['public_key'] : null;
         $pinned = PinnedKeys::parse($pinnedKeys);
         if ($pinned === []) {
-            return new DetailsDecision($outcome, false, null, null, null, $keyId, $publicKey);
+            return $dev ? new DetailsDecision($outcome, false, null, null, null, $keyId, $publicKey) : $unavailable;
         }
 
         $statement = $d['statement'] ?? null;

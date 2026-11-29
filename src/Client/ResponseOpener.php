@@ -13,12 +13,13 @@ use Sealcomms\Protocol;
 use Sealcomms\Time\TimeFormat;
 
 /**
- * Client check of a sealed response (SPEC 7.5).
+ * Client check of a sealed response (SPEC 7.5). Read the host status with OpenedResponse::status().
  */
 final class ResponseOpener
 {
     /**
      * @param int $now the client's corrected clock
+     * @param int $httpStatus wire status; a sealed JSON response is valid only with HTTP 200 (the host status is inside)
      *
      * @throws ClientException response_invalid | response_window | rid_mismatch
      */
@@ -46,8 +47,9 @@ final class ResponseOpener
             if (($envelope['rid'] ?? null) !== $requestNonceB64) {
                 throw new ClientException(ClientError::RidMismatch);
             }
+            $status = $envelope['status'] ?? null;
             if (($envelope['method'] ?? null) !== $requestMethod || ($envelope['path'] ?? null) !== $requestPath
-                || ($envelope['status'] ?? null) !== $httpStatus) {
+                || $httpStatus !== 200 || !is_int($status) || $status < 100 || $status > 599) {
                 throw new ClientException(ClientError::ResponseInvalid, 'binding');
             }
 

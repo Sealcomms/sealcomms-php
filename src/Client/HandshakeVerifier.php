@@ -17,8 +17,9 @@ final class HandshakeVerifier
      * @param array<string, mixed> $handshake the "handshake" object of the answer
      * @param list<string>|string $pinnedKeys
      * @param int $now the client's corrected clock
+     * @param bool $dev client dev mode: an unsigned handshake is accepted as unverified only without pins and with dev
      */
-    public static function verify(array $handshake, array|string $pinnedKeys, string $audience, int $now): HandshakeVerification
+    public static function verify(array $handshake, array|string $pinnedKeys, string $audience, int $now, bool $dev = false): HandshakeVerification
     {
         foreach (['id', 'public_key', 'expires_at'] as $field) {
             if (!is_string($handshake[$field] ?? null)) {
@@ -34,7 +35,7 @@ final class HandshakeVerifier
         }
         $pinned = PinnedKeys::parse($pinnedKeys);
         if ($pinned === []) {
-            return HandshakeVerification::unverified();
+            return $dev ? HandshakeVerification::unverified() : HandshakeVerification::invalid();
         }
         $message = Signatures::handshakeMessage($handshake['id'], $handshake['public_key'], $handshake['expires_at'], $audience);
         $signer = Signatures::findSigner($message, $handshake['signature'] ?? null, $pinned);

@@ -18,6 +18,14 @@ final class OpenedResponse
     ) {
     }
 
+    /**
+     * The authoritative host status carried in the envelope (the wire status is always 200).
+     */
+    public function status(): int
+    {
+        return $this->envelope['status'];
+    }
+
     public function data(): mixed
     {
         return $this->envelope['data'] ?? null;

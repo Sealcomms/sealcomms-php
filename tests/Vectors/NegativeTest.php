@@ -15,7 +15,9 @@ use Sealcomms\Crypto\Kdf;
 use Sealcomms\Encoding\Base64;
 use Sealcomms\Error\ClientException;
 use Sealcomms\Error\SealcommsException;
+use Sealcomms\Server\EnvelopeCheck;
 use Sealcomms\Server\PayloadOpener;
+use Sealcomms\Server\SegmentBounds;
 use Sealcomms\Server\RouteBinding;
 use Sealcomms\Server\RouteRequest;
 use Sealcomms\Tests\Support\Vectors;
@@ -24,7 +26,7 @@ final class NegativeTest extends TestCase
 {
     public function testEveryKindIsCovered(): void
     {
-        $known = ['open_request', 'open_response', 'verify_handshake', 'binding', 'details_decision', 'state_change', 'open_blocks'];
+        $known = ['open_request', 'open_response', 'verify_handshake', 'binding', 'details_decision', 'state_change', 'open_blocks', 'segment_bounds', 'manifest_check'];
         foreach (Vectors::load('negative.json')['cases'] as $c) {
             self::assertContains($c['kind'], $known, $c['name']);
         }
@@ -86,7 +88,7 @@ final class NegativeTest extends TestCase
     #[DataProvider('verifyHandshake')]
     public function testVerifyHandshake(array $c): void
     {
-        self::assertSame($c['expect'], HandshakeVerifier::verify($c['handshake'], $c['pinned_keys'], $c['audience'], $c['now'])->toArray());
+        self::assertSame($c['expect'], HandshakeVerifier::verify($c['handshake'], $c['pinned_keys'], $c['audience'], $c['now'], $c['dev'] ?? false)->toArray());
     }
 
     public static function binding(): iterable
@@ -114,7 +116,7 @@ final class NegativeTest extends TestCase
     #[DataProvider('detailsDecision')]
     public function testDetailsDecision(array $c): void
     {
-        self::assertSame($c['expect'], DetailsDecider::decide($c['response'], $c['pinned_keys'], $c['audience'], $c['now'])->toArray());
+        self::assertSame($c['expect'], DetailsDecider::decide($c['response'], $c['pinned_keys'], $c['audience'], $c['now'], $c['dev'] ?? false)->toArray());
     }
 
     public static function stateChange(): iterable
@@ -127,6 +129,46 @@ final class NegativeTest extends TestCase
     {
         $snapshot = new SessionSnapshot($c['snapshot']['state'], $c['snapshot']['key_id']);
         self::assertSame($c['expect']['ends_session'], $snapshot->isStateChange($c['current']['outcome'], $c['current']['key_id'] ?? null));
+    }
+
+    public static function segmentBounds(): iterable
+    {
+        return Vectors::cases('negative.json', 'segment_bounds');
+    }
+
+    #[DataProvider('segmentBounds')]
+    public function testSegmentBounds(array $c): void
+    {
+        $error = null;
+        $bounds = null;
+        try {
+            $bounds = SegmentBounds::compute($c['size'], $c['segment_size'], $c['segment'] ?? null, array_key_exists('segment', $c), $c['block_size']);
+        } catch (SealcommsException $e) {
+            $error = $e->errorCode->value;
+        }
+        if (isset($c['expect']['error'])) {
+            self::assertSame($c['expect']['error'], $error);
+        } else {
+            self::assertNull($error);
+            self::assertSame($c['expect'], $bounds->toArray());
+        }
+    }
+
+    public static function manifestCheck(): iterable
+    {
+        return Vectors::cases('negative.json', 'manifest_check');
+    }
+
+    #[DataProvider('manifestCheck')]
+    public function testManifestCheck(array $c): void
+    {
+        $error = null;
+        try {
+            EnvelopeCheck::check($c['carrier'], $c['envelope'], $c['parts']);
+        } catch (SealcommsException $e) {
+            $error = $e->errorCode->value;
+        }
+        self::assertSame($c['expect']['error'] ?? null, $error);
     }
 
     public static function openBlocks(): iterable
