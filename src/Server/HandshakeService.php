@@ -50,7 +50,7 @@ final class HandshakeService
             if (!$this->rateLimiter->attempt('sealcomms:handshake-ip:' . TrustedProxies::rateKey($clientIp), $this->config->handshakePerMinute, 60)) {
                 throw SealcommsException::of(ErrorCode::RateLimited, 'per client');
             }
-            $this->reserveOutstanding();
+            $reserved = $this->reserveOutstanding($clientIp);
             $pair = sodium_crypto_box_keypair();
             $secret = sodium_crypto_box_secretkey($pair);
             $public = sodium_crypto_box_publickey($pair);
@@ -58,6 +58,7 @@ final class HandshakeService
             $id = Base64::urlEncode(random_bytes(32));
             $ttl = $this->config->handshakeTtl;
             $this->store->put(HandshakeStore::storeKey($id), HandshakeStore::encrypt($this->config->transportKey, $secret), $ttl);
+            $this->store->put(HandshakeStore::storeKey($id) . ':buckets', json_encode($reserved, JSON_THROW_ON_ERROR), $ttl);
             sodium_memzero($secret);
         } catch (NonceStoreException $e) {
             throw SealcommsException::of(ErrorCode::ReplayStoreUnavailable, null, $e);
@@ -90,40 +91,74 @@ final class HandshakeService
         } catch (NonceStoreException $e) {
             throw SealcommsException::of(ErrorCode::ReplayStoreUnavailable, null, $e);
         }
+        if ($value !== null) {
+            $this->release($id);
+        }
         $secret = $value === null ? null : HandshakeStore::decrypt($this->config->transportKey, $value);
         if ($secret === null) {
             throw SealcommsException::of(ErrorCode::HandshakeExpired);
-        }
-        try {
-            $this->store->increment($this->outstandingKey(0), -1, 2 * $this->config->handshakeTtl);
-        } catch (NonceStoreException) {
-            // The counter is an estimate; a failed decrement only makes the cap stricter.
         }
 
         return $secret;
     }
 
     /**
-     * Global cap SEALCOMMS_HANDSHAKE_MAX_OUTSTANDING (SPEC 5.2). Estimate of the handshakes issued in the current and
-     * previous TTL windows minus those consumed (decremented in the current window).
+     * Global cap SEALCOMMS_HANDSHAKE_MAX_OUTSTANDING and its prefix buckets (SPEC 5.2). Each counter is the number of
+     * handshakes issued in the current and previous TTL windows minus those consumed (decremented in the window they
+     * were issued in, recorded beside the handshake). Counter keys expire after two windows.
+     *
+     * @return array{w: int, b: list<string>} what to decrement on consumption
      *
      * @throws NonceStoreException
      */
-    private function reserveOutstanding(): void
+    private function reserveOutstanding(?string $clientIp): array
     {
         $ttl = 2 * $this->config->handshakeTtl;
-        $current = $this->store->increment($this->outstandingKey(0), 1, $ttl);
-        $previous = $this->store->increment($this->outstandingKey(-1), 0, $ttl);
-        if (max(0, $current) + max(0, $previous) > $this->config->handshakeMaxOutstanding) {
-            $this->store->increment($this->outstandingKey(0), -1, $ttl);
-            throw SealcommsException::of(ErrorCode::RateLimited, 'outstanding cap');
+        $cap = $this->config->handshakeMaxOutstanding;
+        $limits = ['all' => $cap];
+        foreach (HandshakeBuckets::keys($clientIp) as $bucket) {
+            $limits[$bucket] = HandshakeBuckets::limit($cap, $this->config->handshakePrefixShares[HandshakeBuckets::prefixOf($bucket)]);
+        }
+        $window = $this->window();
+        $taken = [];
+        foreach ($limits as $bucket => $limit) {
+            $current = $this->store->increment($this->outstandingKey($bucket, $window), 1, $ttl);
+            $taken[] = $bucket;
+            $previous = $this->store->increment($this->outstandingKey($bucket, $window - 1), 0, $ttl);
+            if (max(0, $current) + max(0, $previous) > $limit) {
+                foreach ($taken as $undo) {
+                    $this->store->increment($this->outstandingKey($undo, $window), -1, $ttl);
+                }
+                throw SealcommsException::of(ErrorCode::RateLimited, $bucket === 'all' ? 'outstanding cap' : 'prefix share');
+            }
+        }
+
+        return ['w' => $window, 'b' => array_keys($limits)];
+    }
+
+    private function release(string $id): void
+    {
+        try {
+            $meta = $this->store->take(HandshakeStore::storeKey($id) . ':buckets');
+            $meta = $meta === null ? null : json_decode($meta, true);
+            if (!is_array($meta) || !is_int($meta['w'] ?? null) || !is_array($meta['b'] ?? null)) {
+                return;
+            }
+            foreach ($meta['b'] as $bucket) {
+                $this->store->increment($this->outstandingKey((string) $bucket, $meta['w']), -1, 2 * $this->config->handshakeTtl);
+            }
+        } catch (NonceStoreException) {
+            // The counters are estimates; a failed decrement only makes the cap stricter until the window ends.
         }
     }
 
-    private function outstandingKey(int $offset): string
+    private function window(): int
     {
-        $window = intdiv($this->clock->now()->getTimestamp(), $this->config->handshakeTtl) + $offset;
+        return intdiv($this->clock->now()->getTimestamp(), $this->config->handshakeTtl);
+    }
 
-        return 'sealcomms:handshake-outstanding:' . $window;
+    private function outstandingKey(string $bucket, int $window): string
+    {
+        return 'sealcomms:handshake-outstanding:' . $bucket . ':' . $window;
     }
 }

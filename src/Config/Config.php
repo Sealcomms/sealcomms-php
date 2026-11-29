@@ -14,6 +14,7 @@ use Sealcomms\Net\TrustedProxies;
 use Sealcomms\Protocol;
 use Sealcomms\Route\BffRouteAllowlist;
 use Sealcomms\Route\RoutePatterns;
+use Sealcomms\Server\HandshakeBuckets;
 use Sealcomms\Store\NonceStore;
 
 /**
@@ -67,6 +68,7 @@ final class Config
         'require_shared_store' => 'SEALCOMMS_REQUIRE_SHARED_STORE',
         'trusted_proxies' => 'SEALCOMMS_TRUSTED_PROXIES',
         'require_route_signature' => 'SEALCOMMS_REQUIRE_ROUTE_SIGNATURE',
+        'handshake_prefix_shares' => 'SEALCOMMS_HANDSHAKE_PREFIX_SHARES',
     ];
 
     public readonly bool $enabled;
@@ -83,6 +85,8 @@ final class Config
     public readonly int $handshakePerMinute;
     public readonly int $replayTtl;
     public readonly int $handshakeMaxOutstanding;
+    /** @var array<string, int> prefix ("v4/32", ...) => percent of the handshake cap */
+    public readonly array $handshakePrefixShares;
     public readonly int $segmentMib;
     public readonly int $parallelSegments;
     public readonly int $preloginReportsPerMinute;
@@ -163,6 +167,14 @@ final class Config
         $this->responseHeaders = $this->parseResponseHeaders($values['response_headers'] ?? self::DEFAULT_RESPONSE_HEADERS);
         $this->bffRoutes = $this->parseBffRoutes($values['bff_routes'] ?? [], $production);
         $this->hostStoreIdentities = self::stringList($values['host_store_identities'] ?? []);
+        $this->handshakePrefixShares = $this->parseShares($values['handshake_prefix_shares'] ?? null);
+        if (!$this->excludedRoutes->covers($this->publishedExclusions->patterns)) {
+            if ($this->bffClientIds === []) {
+                $this->problems[] = 'published_exclusions must be covered by excluded_routes (a published exclusion the server does not honour)';
+            } else {
+                $this->warnings[] = 'published_exclusions are not all covered by excluded_routes; check the BFF maps them to excluded API routes';
+            }
+        }
         $fields = $values['password_fields'] ?? self::DEFAULT_PASSWORD_FIELDS;
         $this->passwordFields = self::stringList($fields);
         $this->handshakeServerTime = !self::explicitlyFalse($values['handshake_server_time'] ?? true);
@@ -474,6 +486,42 @@ final class Config
         }
 
         return $out;
+    }
+
+    /**
+     * SEALCOMMS_HANDSHAKE_PREFIX_SHARES: "v4/32=2,v4/24=10,v6/64=2,v6/56=10,v6/48=25"; omitted prefixes keep the default.
+     *
+     * @return array<string, int>
+     */
+    private function parseShares(mixed $value): array
+    {
+        $shares = HandshakeBuckets::DEFAULT_SHARES;
+        if ($value === null || (is_string($value) && trim($value) === '')) {
+            return $shares;
+        }
+        $pairs = [];
+        if (is_string($value)) {
+            foreach (explode(',', $value) as $entry) {
+                $parts = explode('=', $entry, 2);
+                $pairs[trim($parts[0])] = isset($parts[1]) ? trim($parts[1]) : null;
+            }
+        } elseif (is_array($value)) {
+            $pairs = $value;
+        }
+        foreach ($pairs as $prefix => $share) {
+            $prefix = (string) $prefix;
+            if (is_string($share) && preg_match('/^\d+$/', $share) === 1) {
+                $share = (int) $share;
+            }
+            if (!array_key_exists($prefix, $shares) || !is_int($share) || $share < 1 || $share > 100) {
+                $this->problems[] = 'SEALCOMMS_HANDSHAKE_PREFIX_SHARES: "' . self::printable($prefix) . '" must be one of '
+                    . implode(', ', array_keys(HandshakeBuckets::DEFAULT_SHARES)) . ' with an integer share 1..100';
+                continue;
+            }
+            $shares[$prefix] = $share;
+        }
+
+        return $shares;
     }
 
     private function patterns(string $key, mixed $value): RoutePatterns
