@@ -39,7 +39,7 @@ final class ConfigTest extends TestCase
         self::assertTrue($c->enabled);
         self::assertSame('redis', $c->nonceStoreName);
         self::assertTrue($c->requireSharedStore);
-        self::assertSame([120, 5, 180, 4, 2, 5, 6, 10], [$c->handshakeTtl, $c->handshakePerMinute, $c->replayTtl, $c->segmentMib, $c->parallelSegments, $c->preloginReportsPerMinute, $c->sessionReportsPerMinute, $c->skewProbeMinutes]);
+        self::assertSame([120, 5, 240, 4, 2, 5, 6, 10, 10000], [$c->handshakeTtl, $c->handshakePerMinute, $c->replayTtl, $c->segmentMib, $c->parallelSegments, $c->preloginReportsPerMinute, $c->sessionReportsPerMinute, $c->skewProbeMinutes, $c->handshakeMaxOutstanding]);
         self::assertFalse($c->requireRouteSignature);
         self::assertSame(Config::DEFAULT_ENDPOINTS, $c->endpoints);
         self::assertSame(Config::DEFAULT_PASSWORD_FIELDS, $c->passwordFields);
@@ -189,8 +189,10 @@ final class ConfigTest extends TestCase
         yield ['handshake_ttl', 301, false];
         yield ['handshake_per_minute', 1, true];
         yield ['handshake_per_minute', 0, false];
-        yield ['replay_ttl', 180, true];
-        yield ['replay_ttl', 179, false];
+        yield ['replay_ttl', 240, true];
+        yield ['replay_ttl', 239, false];
+        yield ['handshake_max_outstanding', 100, true];
+        yield ['handshake_max_outstanding', 99, false];
         yield ['replay_ttl', 86400, true];
         yield ['segment_mib', 1, true];
         yield ['segment_mib', 16, true];
@@ -227,7 +229,7 @@ final class ConfigTest extends TestCase
             'SEALCOMMS_SKEW_PROBE_MINUTES' => '0',
             'SEALCOMMS_REPLAY_TTL' => '',
         ], false);
-        self::assertSame([60, 8, 0, 180], [$c->handshakeTtl, $c->segmentMib, $c->skewProbeMinutes, $c->replayTtl]);
+        self::assertSame([60, 8, 0, 240], [$c->handshakeTtl, $c->segmentMib, $c->skewProbeMinutes, $c->replayTtl]);
     }
 
     public function testRoutesEndpointsAndProxies(): void

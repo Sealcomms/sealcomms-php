@@ -50,8 +50,14 @@ final class BffTest extends TestCase
     {
         $h = $this->harness();
         $binding = $h->login('tok')['binding'];
+        $direct = $this->forward($h, $binding, new BffSigner('web', self::WEB, $h->clock));
+        self::assertSame('client_mismatch', Harness::errorCode($direct), 'a direct session cannot be used through a BFF');
+        self::assertSame(403, $direct->getStatusCode());
+        self::assertSame('bff_client_mismatch', $h->listener->last()->type->value);
+        $h->sessions->clients['tok'] = 'web';
         $response = $this->forward($h, $binding, new BffSigner('web', self::WEB, $h->clock));
         self::assertSame(200, $response->getStatusCode());
+        self::assertSame('web', $h->handler->last->getAttribute(Attributes::BFF_CLIENT));
         self::assertTrue($h->handler->last->getAttribute(Attributes::VIA_BFF));
         self::assertFalse($h->handler->last->hasHeader('x-sealcomms-route'));
     }
@@ -81,7 +87,7 @@ final class BffTest extends TestCase
         $login = $h->login('tok');
         self::assertSame('route_signature_required', Harness::errorCode($login['response']), 'a direct login is refused too');
         $binding = random_bytes(32);
-        $h->sessions->attach('tok', $binding);
+        $h->sessions->attach('tok', $binding, 'admin');
         $direct = $h->sealed('tok', $binding, 'GET', '/api/v1/notes')['response'];
         self::assertSame(403, $direct->getStatusCode());
         self::assertSame('route_signature_required', Harness::errorCode($direct));

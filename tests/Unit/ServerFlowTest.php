@@ -327,7 +327,7 @@ final class ServerFlowTest extends TestCase
         self::assertSame(503, $response->getStatusCode());
         self::assertSame(0, $h->handler->calls);
 
-        $again = new Harness(['enabled' => 'false'], true);
+        $again = new Harness(['enabled' => 'false'], true, null, [], true, $h->incidentState);
         self::assertSame([], array_filter($again->listener->types(), static fn ($t) => $t === 'production_disable_attempt'), 'once per process');
     }
 

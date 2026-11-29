@@ -18,6 +18,8 @@ use Sealcomms\Encoding\Base64;
 use Sealcomms\Envelope\BodyDescriptor;
 use Sealcomms\Http\Attributes;
 use Sealcomms\Http\SealcommsMiddleware;
+use Sealcomms\Incident\IncidentStateStore;
+use Sealcomms\Incident\InMemoryIncidentStateStore;
 use Sealcomms\Incident\ListenerDispatcher;
 use Sealcomms\Server\SealcommsServer;
 use Sealcomms\Store\InMemoryNonceStore;
@@ -42,14 +44,16 @@ final class Harness
     public Config $config;
     public SealcommsServer $server;
     public SealcommsMiddleware $middleware;
+    public IncidentStateStore $incidentState;
 
     /**
      * @param array<string, mixed> $config overrides of the default test configuration
      * @param array<string, mixed> $options middleware options
      */
-    public function __construct(array $config = [], bool $production = false, ?NonceStore $store = null, array $options = [], bool $withStore = true)
+    public function __construct(array $config = [], bool $production = false, ?NonceStore $store = null, array $options = [], bool $withStore = true, ?IncidentStateStore $incidentState = null)
     {
         $this->clock = new FrozenClock(self::NOW);
+        $this->incidentState = $incidentState ?? new InMemoryIncidentStateStore($this->clock);
         $this->store = $store ?? new InMemoryNonceStore($this->clock);
         $this->sessions = new MemorySessions();
         $this->listener = new RecordingListener();
@@ -60,7 +64,7 @@ final class Harness
             'signing_key' => Keys::signingCurrent(),
             'require_shared_store' => 'false',
             'handshake_routes' => [self::LOGIN, '/api/v1/auth/password-reset'],
-            'excluded_routes' => ['/api/v1/public/*', 'webhooks.*'],
+            'excluded_routes' => ['/api/v1/public/**', 'webhooks.*'],
         ], $production);
         $this->server = new SealcommsServer(
             $this->config,
@@ -68,6 +72,11 @@ final class Harness
             $this->sessions,
             new ListenerDispatcher($this->listener),
             $this->clock,
+            null,
+            null,
+            null,
+            null,
+            $this->incidentState,
         );
         $this->middleware = new SealcommsMiddleware($this->server, $this->factory, $this->factory, $this->factory, $options);
     }
@@ -157,7 +166,7 @@ final class Harness
         $sessions = $this->sessions;
         $previous = $this->handler->respond;
         $this->handler->respond = static function (ServerRequestInterface $request) use ($sessions, $token): ResponseInterface {
-            $sessions->attach($token, $request->getAttribute(Attributes::BINDING));
+            $sessions->attach($token, $request->getAttribute(Attributes::BINDING), $request->getAttribute(Attributes::BFF_CLIENT));
 
             return new Response(200, ['content-type' => 'application/json'], json_encode(['token' => $token, 'input' => $request->getParsedBody()]));
         };
@@ -213,7 +222,7 @@ final class Harness
     public function rawUpload(string $token, string $binding, string $method, string $path, string $content, mixed $data = null): array
     {
         $prefix = random_bytes(16);
-        $sealed = RequestSealer::seal($binding, $this->clock->now()->getTimestamp(), $method, $path, '', $data, null, null, new BodyDescriptor($prefix, strlen($content)));
+        $sealed = RequestSealer::seal($binding, $this->clock->now()->getTimestamp(), $method, $path, '', $data, null, null, new BodyDescriptor($prefix, strlen($content), 'text/plain;charset=utf-8'));
         $wire = RequestSealer::sealFile($sealed->minuteKey, $prefix, $content);
         $request = $this->request($method, $path, [
             'authorization' => 'Bearer ' . $token,

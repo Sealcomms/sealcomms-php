@@ -44,6 +44,7 @@ final class KeysAndHealthTest extends TestCase
             'signing_key' => Keys::signingCurrent(),
             'signing_next_key' => Keys::signingNext(),
             'bff_clients' => ['web' => str_repeat('w', 32)],
+            'bff_routes' => ['web' => [['browser' => 'GET /bff/**', 'api' => 'GET /api/v1/**']]],
         ], true);
         $report = (new HealthCheck($config, new RedisNonceStore(new FakePredis())))->run();
         self::assertTrue($report->ok(), $report->render());
@@ -116,11 +117,14 @@ final class KeysAndHealthTest extends TestCase
 
     public function testRoutePatterns(): void
     {
-        $p = new RoutePatterns(['/api/v1/public/*', 'auth.login', 'webhooks/*']);
+        $p = new RoutePatterns(['/api/v1/public/**', 'auth.login', 'webhooks.*']);
         self::assertTrue($p->matches('/api/v1/public/a/b'));
         self::assertFalse($p->matches('/api/v1/publicity'));
         self::assertTrue($p->matches('/x', 'auth.login'));
-        self::assertTrue($p->matches('/webhooks/stripe'));
+        self::assertFalse($p->matches('/auth.login'), 'a path never matches a name pattern');
+        self::assertTrue($p->matches('/x', 'webhooks.stripe'));
+        self::assertFalse($p->matches('/webhooks/stripe'));
         self::assertFalse($p->matches('/api/v1/notes', 'notes.index'));
+        self::assertSame(['/a/*b'], (new RoutePatterns(['/a/*b', '/ok']))->invalid);
     }
 }
