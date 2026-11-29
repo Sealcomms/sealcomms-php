@@ -75,3 +75,8 @@ Also changed in 1.2.0 and implemented:
 ## Implementing 1.4.2
 
 - `api_mount` is the spec key; the earlier `mount_path` stays a deprecated alias. The mechanism endpoints are also treated as relative to the mount: a request outside it is never a details, handshake or incident endpoint. The middleware should be mounted on the API prefix anyway (1.4.1, R3).
+
+## Final review L-B
+
+- The temporary-directory candidate for incident state is now `<temp>/sealcomms-<uid>-<tag>`, where `<tag>` is the first 24 hex characters of `HMAC-SHA256(transport secret key, "sealcomms-v1/incident-state-dir|" uid "|" scope)`. Only a holder of the transport key can predict it, so another local user cannot pre-create it.
+- When no private location works, the server keeps the state in memory and raises a new incident, `incident_state_unavailable` (medium, not a state incident). This type is outside the catalog of SPEC 12.2; suggest adding it, or naming the class of operational warnings.

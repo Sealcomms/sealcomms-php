@@ -83,19 +83,30 @@ final class ThirdReviewTest extends TestCase
         $savedRuntime = getenv('XDG_RUNTIME_DIR');
         putenv('XDG_RUNTIME_DIR');
         putenv('HOME=' . $base);
+        $uid = function_exists('posix_geteuid') ? (string) posix_geteuid() : 'u';
+        $created = [];
         try {
             self::assertInstanceOf(FileIncidentStateStore::class, IncidentStateStores::default(null, false, null, 'scope-a'));
             self::assertDirectoryExists($base . '/.cache/sealcomms-' . substr(hash('sha256', 'scope-a'), 0, 12));
 
-            // Another user pre-creating the next locations (simulated by a non-private mode) only makes them skipped.
-            $uid = function_exists('posix_geteuid') ? (string) posix_geteuid() : 'u';
+            // The home location is taken by someone else (not private) and the predictable temp name is pre-created:
+            // the HMAC-named temporary directory is still used, so the state stays shared.
             $suffix = '-' . substr(hash('sha256', 'scope-b'), 0, 12);
             mkdir($base . '/.cache/sealcomms' . $suffix, 0755);
-            $tmp = sys_get_temp_dir() . '/sealcomms-' . $uid . $suffix;
-            @mkdir($tmp, 0755);
-            chmod($tmp, 0755);
-            self::assertInstanceOf(InMemoryIncidentStateStore::class, IncidentStateStores::default(null, false, null, 'scope-b'), 'no startup failure, no shared directory');
-            rmdir($tmp);
+            $predictable = sys_get_temp_dir() . '/sealcomms-' . $uid . $suffix;
+            if (@mkdir($predictable, 0755)) {
+                $created[] = $predictable;
+            }
+            $secret = random_bytes(32);
+            $store = IncidentStateStores::default(null, false, null, 'scope-b', $secret);
+            self::assertInstanceOf(FileIncidentStateStore::class, $store);
+            $tagged = sys_get_temp_dir() . '/sealcomms-' . $uid . '-' . substr(hash_hmac('sha256', 'sealcomms-v1/incident-state-dir|' . $uid . '|scope-b', $secret), 0, 24) . $suffix;
+            self::assertDirectoryExists($tagged);
+            self::assertSame(0700, fileperms($tagged) & 0777);
+            $created[] = $tagged;
+
+            // Without a usable location the state is in memory.
+            self::assertInstanceOf(InMemoryIncidentStateStore::class, IncidentStateStores::default(null, false, null, 'scope-b'));
 
             $this->expectException(\RuntimeException::class);
             IncidentStateStores::default($base . '/.cache/sealcomms' . $suffix);
@@ -105,6 +116,35 @@ final class ThirdReviewTest extends TestCase
                 putenv('XDG_RUNTIME_DIR=' . $savedRuntime);
             }
             exec('rm -rf ' . escapeshellarg($base));
+            foreach ($created as $dir) {
+                exec('rm -rf ' . escapeshellarg($dir));
+            }
+        }
+    }
+
+    public function testFallbackToMemoryRaisesAnIncident(): void
+    {
+        $savedHome = getenv('HOME');
+        $savedRuntime = getenv('XDG_RUNTIME_DIR');
+        $blocked = sys_get_temp_dir() . '/sealcomms-blocked-' . bin2hex(random_bytes(6));
+        mkdir($blocked, 0500);
+        putenv('XDG_RUNTIME_DIR');
+        putenv('HOME=' . $blocked);
+        try {
+            // No home or runtime directory, and no transport key for the HMAC-named temporary directory.
+            $h = new Harness();
+            $config = \Sealcomms\Config\Config::fromArray(['environment' => 'local']);
+            $listener = new \Sealcomms\Tests\Support\RecordingListener();
+            new \Sealcomms\Server\SealcommsServer($config, $h->store, $h->sessions, new \Sealcomms\Incident\ListenerDispatcher($listener));
+            self::assertContains('incident_state_unavailable', $listener->types());
+            self::assertSame('medium', $listener->events[0]->severity->value);
+        } finally {
+            putenv($savedHome === false ? 'HOME' : 'HOME=' . $savedHome);
+            if ($savedRuntime !== false) {
+                putenv('XDG_RUNTIME_DIR=' . $savedRuntime);
+            }
+            chmod($blocked, 0700);
+            rmdir($blocked);
         }
     }
 

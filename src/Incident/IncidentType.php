@@ -31,12 +31,14 @@ enum IncidentType: string
     case WindowExpired = 'window_expired';
     case MissingKey = 'missing_key';
     case SegmentOutOfRange = 'segment_out_of_range';
+    /** Not in SPEC 12.2 (see SPEC-FEEDBACK): no private incident state directory, state incidents are per process. */
+    case IncidentStateUnavailable = 'incident_state_unavailable';
 
     public function severity(): Severity
     {
         return match ($this) {
             self::ProductionDisableAttempt, self::Misconfigured, self::ReplayStoreUnavailable => Severity::Critical,
-            self::DecryptFailed, self::RouteMismatch, self::FileInvalid, self::PlainRequest => Severity::Medium,
+            self::DecryptFailed, self::RouteMismatch, self::FileInvalid, self::PlainRequest, self::IncidentStateUnavailable => Severity::Medium,
             self::WindowExpired, self::MissingKey, self::SegmentOutOfRange => Severity::Low,
             default => Severity::High,
         };

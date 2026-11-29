@@ -10,6 +10,7 @@ use Psr\Log\LoggerInterface;
 use Sealcomms\Config\Config;
 use Sealcomms\Config\TransportState;
 use Sealcomms\Incident\IncidentStateStores;
+use Sealcomms\Incident\InMemoryIncidentStateStore;
 use Sealcomms\Incident\IncidentEmitter;
 use Sealcomms\Incident\IncidentStateStore;
 use Sealcomms\Incident\IncidentEvent;
@@ -55,11 +56,20 @@ final class SealcommsServer
         ?IncidentStateStore $incidentState = null,
     ) {
         $this->clock = $clock ?? new SystemClock();
-        $this->incidents = new IncidentEmitter(
-            $events,
+        $defaultState = $incidentState === null;
+        $incidentState ??= IncidentStateStores::default(
+            $config->incidentStateDir,
+            $config->incidentStateTrustOwner,
             $logger,
-            $incidentState ?? IncidentStateStores::default($config->incidentStateDir, $config->incidentStateTrustOwner, $logger, 'sealcomms:' . ($config->transportKey?->keyId ?? 'none')),
+            'sealcomms:' . ($config->transportKey?->keyId ?? 'none'),
+            $config->transportKey?->secretKey(),
         );
+        $this->incidents = new IncidentEmitter($events, $logger, $incidentState);
+        if ($defaultState && $incidentState instanceof InMemoryIncidentStateStore) {
+            $this->incidents->emit(new IncidentEvent(IncidentType::IncidentStateUnavailable, null, true, null, null, [
+                'reason' => 'no private incident state directory: state incidents are deduplicated per process only (set incident_state_dir)',
+            ]));
+        }
         $this->rateLimiter = $rateLimiter ?? ($store !== null ? new NonceStoreRateLimiter($store, $this->clock) : new InMemoryRateLimiter($this->clock));
         $this->normalizer = $normalizer ?? new DefaultInputNormalizer();
         $this->inspector = $inspector ?? new DefaultFileResponseInspector();
