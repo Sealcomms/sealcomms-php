@@ -8,8 +8,10 @@ use Psr\Http\Message\ResponseInterface;
 
 /**
  * A 2xx response is a download when it is an attachment or its non-empty body has a non-JSON content type;
- * a JSON-typed response is never a download (SPEC 7.5). Size, name and etag come from metadata (stream size,
- * content-disposition, ETag header or file path and modification time); the body is not read to compute them.
+ * a JSON-typed response is never a download (SPEC 7.5). Size and name come from metadata (stream size,
+ * content-disposition) and the etag from a strong ETag header; without one, StreamDownloadSource hashes the content
+ * once. Hosts should return file responses with a strong ETag (storage version id) and a seekable, sized stream, so
+ * each segment request reads only its range.
  */
 final class DefaultFileResponseInspector implements FileResponseInspector
 {
@@ -74,14 +76,14 @@ final class DefaultFileResponseInspector implements FileResponseInspector
         return null;
     }
 
+    /**
+     * A strong entity tag of the host response; weak tags (W/) do not identify the bytes and are ignored.
+     */
     private static function etag(string $header): ?string
     {
         $header = trim($header);
-        if ($header === '') {
+        if ($header === '' || str_starts_with($header, 'W/')) {
             return null;
-        }
-        if (str_starts_with($header, 'W/')) {
-            $header = substr($header, 2);
         }
         $header = trim($header, '"');
 

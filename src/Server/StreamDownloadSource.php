@@ -17,6 +17,9 @@ final class StreamDownloadSource implements DownloadSource
     private ?int $size = null;
     private ?string $etag;
 
+    /** @var array<string, string> */
+    private static array $digests = [];
+
     public function __construct(StreamInterface $stream, private readonly ?string $name, private readonly string $type, ?string $etag = null)
     {
         $this->stream = $stream;
@@ -44,34 +47,58 @@ final class StreamDownloadSource implements DownloadSource
     }
 
     /**
-     * Stable tag without reading the content when the stream is a local file (path, size and modification time);
-     * other streams (generated content already in memory) fall back to a digest of the content.
+     * The etag (SPEC 9.5): the host-provided tag (version id or strong entity tag) when given; otherwise a digest
+     * of the content, computed at most once per source. For local files the digest is also cached in the process,
+     * keyed by device, inode, size, mtime and ctime, but only for files not changed in the last two seconds: PHP has no
+     * nanosecond ctime, and a later write always moves ctime past the cached key.
      */
     public function etag(): string
     {
-        if ($this->etag === null && $this->stream !== null) {
-            $uri = $this->stream->getMetadata('uri');
-            $wrapper = $this->stream->getMetadata('wrapper_type');
-            if (is_string($uri) && ($wrapper === 'plainfile' || $wrapper === null) && is_file($uri)) {
-                clearstatcache(true, $uri);
-                $this->etag = substr(hash('sha256', (realpath($uri) ?: $uri) . "\n" . filesize($uri) . "\n" . filemtime($uri)), 0, 32);
-            }
+        if ($this->etag !== null) {
+            return $this->etag;
         }
-        if ($this->etag === null) {
-            $context = hash_init('sha256');
-            $offset = 0;
-            while ($offset < $this->size()) {
-                $chunk = $this->read($offset, 1048576);
-                if ($chunk === '') {
-                    break;
-                }
-                hash_update($context, $chunk);
-                $offset += strlen($chunk);
+        $fileKey = $this->fileKey();
+        if ($fileKey !== null && isset(self::$digests[$fileKey])) {
+            return $this->etag = self::$digests[$fileKey];
+        }
+        $context = hash_init('sha256');
+        $offset = 0;
+        while ($offset < $this->size()) {
+            $chunk = $this->read($offset, 1048576);
+            if ($chunk === '') {
+                break;
             }
-            $this->etag = substr(hash_final($context), 0, 32);
+            hash_update($context, $chunk);
+            $offset += strlen($chunk);
+        }
+        $this->etag = substr(hash_final($context), 0, 32);
+        if ($fileKey !== null && $fileKey === $this->fileKey()) {
+            if (count(self::$digests) >= 256) {
+                array_shift(self::$digests);
+            }
+            self::$digests[$fileKey] = $this->etag;
         }
 
         return $this->etag;
+    }
+
+    /**
+     * Cache key of a local file that has not changed for two seconds, or null.
+     */
+    private function fileKey(): ?string
+    {
+        $uri = $this->stream?->getMetadata('uri');
+        $wrapper = $this->stream?->getMetadata('wrapper_type');
+        if (!is_string($uri) || ($wrapper !== 'plainfile' && $wrapper !== null) || !is_file($uri)) {
+            return null;
+        }
+        clearstatcache(true, $uri);
+        $stat = @stat($uri);
+        if ($stat === false || max($stat['mtime'], $stat['ctime']) > time() - 2) {
+            return null;
+        }
+
+        return implode(':', [$stat['dev'], $stat['ino'], $stat['size'], $stat['mtime'], $stat['ctime']]);
     }
 
     public function read(int $offset, int $length): string
