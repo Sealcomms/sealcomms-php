@@ -19,6 +19,7 @@ use Sealcomms\Error\ErrorCode;
 use Sealcomms\Error\SealcommsException;
 use Sealcomms\Protocol;
 use Sealcomms\Route\PathNormalizer;
+use Sealcomms\Route\RoutePattern;
 use Sealcomms\Server\Carrier;
 use Sealcomms\Server\CarrierSelector;
 use Sealcomms\Server\EnvelopeCheck;
@@ -102,16 +103,24 @@ final class SealcommsMiddleware implements MiddlewareInterface
 
             return $handler->handle($request);
         }
-        if (!$this->server->enabled() || $config->excludedRoutes->matches($appPath, $routeName)) {
+        if (!$this->server->enabled()) {
             return $handler->handle($request);
         }
-
         $context = new IncidentContext(
             $config->trustedProxies->clientIp($request),
             $method,
             PathNormalizer::normalize($rawPath),
             $routeName,
         );
+        // Over-long paths are refused before any exclusion matching, so they are never treated as excluded.
+        if (!RoutePattern::withinLimits(PathNormalizer::normalize($rawPath), true) || ($routeName !== null && !RoutePattern::withinLimits($routeName, false))) {
+            $short = new IncidentContext($context->ip, $method, substr(PathNormalizer::normalize($rawPath), 0, 256), $routeName === null ? null : substr($routeName, 0, 256));
+
+            return $this->error(SealcommsException::of(ErrorCode::RouteTooLong), $short);
+        }
+        if ($config->excludedRoutes->matches($appPath, $routeName)) {
+            return $handler->handle($request);
+        }
         if ($this->server->state() === TransportState::Misconfigured) {
             return $this->error(SealcommsException::of(ErrorCode::Misconfigured), $context);
         }
