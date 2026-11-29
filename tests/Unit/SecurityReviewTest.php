@@ -164,12 +164,24 @@ final class SecurityReviewTest extends TestCase
 
         $cap = new Harness(['handshake_max_outstanding' => 100, 'handshake_per_minute' => 1000]);
         for ($i = 0; $i < 100; $i++) {
-            $cap->handshake('203.0.113.' . ($i % 200));
+            $cap->handshake('10.' . $i . '.0.1');
         }
         $over = $cap->send($cap->request('POST', '/sealcomms/handshake'));
         self::assertSame(429, $over->getStatusCode());
         self::assertSame('handshake_rate_limited', $cap->listener->last()->type->value);
         $cap->clock->advance(2 * 120);
+        $share = new Harness(['handshake_max_outstanding' => 100, 'handshake_per_minute' => 1000]);
+        for ($i = 1; $i <= 10; $i++) {
+            $share->handshake('198.51.100.' . $i);
+        }
+        self::assertSame('rate_limited', Harness::errorCode($share->send($share->request('POST', '/sealcomms/handshake', [], null, ['REMOTE_ADDR' => '198.51.100.77']))), 'one /24 holds at most 10 % of the cap');
+        $share->handshake('198.51.101.1');
+        $consumed = new Harness(['handshake_max_outstanding' => 100, 'handshake_per_minute' => 1000]);
+        for ($i = 0; $i < 5; $i++) {
+            $consumed->login('t' . $i);
+        }
+        $counters = array_filter($consumed->store->keys(), static fn (string $k): bool => str_starts_with($k, 'sealcomms:handshake-outstanding:all:'));
+        self::assertSame(['0'], array_values(array_unique(array_map(static fn (string $k): string => (string) $consumed->store->increment($k, 0, 240), $counters))), 'consumed handshakes are released');
         self::assertSame(200, $cap->login('tok')['response']->getStatusCode(), 'the cap frees up as windows pass');
     }
 
@@ -279,17 +291,21 @@ final class SecurityReviewTest extends TestCase
         );
     }
 
-    public function testFileEtagFromMetadata(): void
+    public function testFileEtagChangesOnEveryWrite(): void
     {
         $path = tempnam(sys_get_temp_dir(), 'sealcomms-etag');
         file_put_contents($path, str_repeat('x', 1000));
-        $a = (new StreamDownloadSource(Stream::create(fopen($path, 'r')), 'a', 'text/plain'))->etag();
-        $b = (new StreamDownloadSource(Stream::create(fopen($path, 'r')), 'a', 'text/plain'))->etag();
-        self::assertSame($a, $b);
-        self::assertNotSame(substr(hash('sha256', str_repeat('x', 1000)), 0, 32), $a, 'no content hash for files');
-        touch($path, time() + 10);
-        self::assertNotSame($a, (new StreamDownloadSource(Stream::create(fopen($path, 'r')), 'a', 'text/plain'))->etag());
+        touch($path, time() - 10);
+        $source = fn () => new StreamDownloadSource(Stream::create(fopen($path, 'r')), 'a', 'text/plain');
+        $a = $source()->etag();
+        self::assertSame(substr(hash('sha256', str_repeat('x', 1000)), 0, 32), $a);
+        self::assertSame($a, $source()->etag(), 'stable across segments');
+        // Same size and restored mtime: the write still changes ctime, so the cached digest is not reused.
+        file_put_contents($path, str_repeat('y', 1000));
+        touch($path, time() - 10);
+        self::assertNotSame($a, $source()->etag());
         unlink($path);
+        self::assertSame('v42', (new StreamDownloadSource(Stream::create('abc'), 'a', 'text/plain', 'v42'))->etag(), 'host version id first');
         self::assertSame(32, strlen(StreamDownloadSource::validEtag(str_repeat('a', 129))));
         self::assertSame('abc', StreamDownloadSource::validEtag('abc'));
     }

@@ -89,7 +89,7 @@ final class ServerFlowTest extends TestCase
         self::assertSame(['result' => 'ok', 'signing_key_id' => '318550cabb36a258'], $ok->toArray());
         self::assertSame('invalid', HandshakeVerifier::verify($handshake, [Keys::signingCurrentPublic()], 'app.example.test:8443', Harness::NOW)->result);
 
-        $stored = array_values(array_filter($h->store->keys(), static fn (string $k): bool => str_starts_with($k, 'sealcomms:handshake:')));
+        $stored = array_values(array_filter($h->store->keys(), static fn (string $k): bool => str_starts_with($k, 'sealcomms:handshake:') && !str_ends_with($k, ':buckets')));
         self::assertSame(['sealcomms:handshake:' . hash('sha256', $handshake['id'])], $stored);
     }
 

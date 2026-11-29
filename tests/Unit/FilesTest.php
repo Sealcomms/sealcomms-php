@@ -149,7 +149,7 @@ final class FilesTest extends TestCase
     {
         $h = new Harness();
         $binding = $h->login('tok')['binding'];
-        $h->handler->respond = static fn () => new Response(200, ['content-disposition' => 'attachment; filename="empty.bin"', 'etag' => 'W/"abc123"'], '');
+        $h->handler->respond = static fn () => new Response(200, ['content-disposition' => 'attachment; filename="empty.bin"', 'etag' => '"abc123"'], '');
         $result = $h->sealed('tok', $binding, 'GET', '/api/v1/files/empty', null, [], null, 0);
         $opened = ResponseOpener::open($binding, $result['response']->getHeaderLine('x-sealcomms-envelope'), Harness::NOW, $result['sealed']->nonceBase64(), 'GET', '/api/v1/files/empty', 200);
         $file = $opened->file();
