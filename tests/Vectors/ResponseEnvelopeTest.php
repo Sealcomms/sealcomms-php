@@ -28,16 +28,17 @@ final class ResponseEnvelopeTest extends TestCase
         $binding = hex2bin($c['binding_hex']);
         $minute = TimeFormat::minute($c['timestamp']);
         self::assertSame($c['minute'], $minute);
-        $key = Kdf::minuteKey($binding, $minute);
+        $key = Kdf::minuteKey($binding, $minute, Kdf::RESPONSE);
         self::assertSame($c['minute_key_hex'], bin2hex($key));
         $file = isset($c['file']) ? DownloadDescriptor::fromArray($c['file']) : null;
-        $envelope = new ResponseEnvelope($c['request_nonce_b64'], $c['request_method'], $c['request_path'], $minute, $c['status'], $c['data_json'], $file);
+        $envelope = new ResponseEnvelope($c['request_nonce_b64'], $c['request_method'], $c['request_path'], $minute, $c['status'], $c['data_json'], $file, $c['headers']);
         self::assertSame($c['plaintext'], $envelope->toJson());
         self::assertSame($c['payload'], SecretBox::seal($envelope->toJson(), $key, Base64::decode($c['nonce_b64'])));
 
         // Sealed JSON travels as HTTP 200; the envelope status is authoritative.
         $opened = ResponseOpener::open($binding, $c['payload'], $c['timestamp'], $c['request_nonce_b64'], $c['request_method'], $c['request_path'], 200);
         self::assertSame($c['status'], $opened->status());
+        self::assertSame($c['headers'], $opened->headers());
         self::assertSame(json_decode($c['data_json'], true), $opened->data());
         if ($file !== null) {
             self::assertSame($c['file']['etag'], $opened->file()?->etag);

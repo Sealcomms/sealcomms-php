@@ -29,7 +29,7 @@ final class RequestEnvelopeTest extends TestCase
         $binding = hex2bin($c['binding_hex']);
         $minute = TimeFormat::minute($c['timestamp']);
         self::assertSame($c['minute'], $minute);
-        $key = Kdf::minuteKey($binding, $minute);
+        $key = Kdf::minuteKey($binding, $minute, Kdf::REQUEST);
         self::assertSame($c['minute_key_hex'], bin2hex($key));
 
         $files = null;

@@ -39,6 +39,8 @@ final class DetailsService
         ];
         $keyId = '';
         $publicKey = '';
+        $params = '';
+        $exclusions = '';
         $signing = $this->config->signingKey();
         if ($state === TransportState::Secure && $this->config->transportKey !== null) {
             $keyId = $this->config->transportKey->keyId;
@@ -56,6 +58,9 @@ final class DetailsService
                 'nonce_bytes' => Protocol::NONCE_BYTES,
                 'replay_ttl' => $this->config->replayTtl,
             ];
+            $details['excluded_routes'] = array_values(array_map('trim', $this->config->publishedExclusions->patterns));
+            $params = (string) Signatures::paramsString($details['params']);
+            $exclusions = (string) Signatures::exclusionsDigest($details['excluded_routes']);
         }
         if ($signing !== null) {
             $details['statement'] = [
@@ -64,8 +69,10 @@ final class DetailsService
                 'public_key' => $publicKey,
                 'signed_at' => $time,
                 'audience' => $audience,
+                'params' => $params,
+                'exclusions' => $exclusions,
                 'signing_key_id' => $signing->keyId(),
-                'signature' => Signatures::sign($signing, Signatures::detailsMessage($state->value, $keyId, $publicKey, $time, $audience)),
+                'signature' => Signatures::sign($signing, Signatures::detailsMessage($state->value, $keyId, $publicKey, $time, $audience, $params, $exclusions)),
             ];
         }
 

@@ -16,7 +16,7 @@ use Sealcomms\Time\TimeFormat;
 final class DetailsDecider
 {
     private const STATES = ['secure', 'plain', 'misconfigured'];
-    private const FIELDS = ['state', 'key_id', 'public_key', 'signed_at', 'audience', 'signing_key_id', 'signature'];
+    private const FIELDS = ['state', 'key_id', 'public_key', 'signed_at', 'audience', 'params', 'exclusions', 'signing_key_id', 'signature'];
 
     /**
      * @param mixed $response decoded details answer
@@ -33,15 +33,17 @@ final class DetailsDecider
         }
         $state = $d['state'];
         if ($state === 'secure' && (Base64::decodeLength($d['public_key'] ?? null, 32) === null
-            || !is_string($d['key_id'] ?? null) || !is_string($d['signing_key_id'] ?? null))) {
+            || !is_string($d['key_id'] ?? null) || !is_string($d['signing_key_id'] ?? null)
+            || Signatures::paramsString($d['params'] ?? null) === null || Signatures::exclusionsDigest($d['excluded_routes'] ?? null) === null)) {
             return $unavailable;
         }
         $outcome = $state === 'misconfigured' ? DetailsDecision::UNAVAILABLE : $state;
         $keyId = $state === 'secure' ? $d['key_id'] : null;
         $publicKey = $state === 'secure' ? $d['public_key'] : null;
+        $excluded = $state === 'secure' ? $d['excluded_routes'] : null;
         $pinned = PinnedKeys::parse($pinnedKeys);
         if ($pinned === []) {
-            return $dev ? new DetailsDecision($outcome, false, null, null, null, $keyId, $publicKey) : $unavailable;
+            return $dev ? new DetailsDecision($outcome, false, null, null, null, $keyId, $publicKey, $excluded) : $unavailable;
         }
 
         $statement = $d['statement'] ?? null;
@@ -66,11 +68,13 @@ final class DetailsDecider
         }
         $consistent = $state === 'secure'
             ? $statement['key_id'] === $d['key_id'] && $statement['public_key'] === $d['public_key']
-            : $statement['key_id'] === '' && $statement['public_key'] === '';
+                && $statement['params'] === Signatures::paramsString($d['params'])
+                && $statement['exclusions'] === Signatures::exclusionsDigest($d['excluded_routes'])
+            : $statement['key_id'] === '' && $statement['public_key'] === '' && $statement['params'] === '' && $statement['exclusions'] === '';
         if (!$consistent) {
             return $refused;
         }
-        $message = Signatures::detailsMessage($state, $statement['key_id'], $statement['public_key'], $statement['signed_at'], $statement['audience']);
+        $message = Signatures::detailsMessage($state, $statement['key_id'], $statement['public_key'], $statement['signed_at'], $statement['audience'], $statement['params'], $statement['exclusions']);
         $signer = Signatures::findSigner($message, $statement['signature'], $pinned);
         if ($signer === null) {
             return $refused;
@@ -80,6 +84,6 @@ final class DetailsDecider
             return $refused;
         }
 
-        return new DetailsDecision($outcome, true, $signerId, $signedAt, null, $keyId, $publicKey);
+        return new DetailsDecision($outcome, true, $signerId, $signedAt, null, $keyId, $publicKey, $excluded);
     }
 }

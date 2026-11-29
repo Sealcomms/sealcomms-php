@@ -26,6 +26,16 @@ final class OpenedResponse
         return $this->envelope['status'];
     }
 
+    /**
+     * Sealed host headers; the only headers an application may trust (wire headers are unauthenticated).
+     *
+     * @return array<string, string>
+     */
+    public function headers(): array
+    {
+        return $this->envelope['headers'];
+    }
+
     public function data(): mixed
     {
         return $this->envelope['data'] ?? null;

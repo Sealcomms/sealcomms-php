@@ -26,11 +26,14 @@ final class ResponseSealer
     /**
      * @return string payload R for {"response": R}
      */
-    public function sealJson(OpenedRequest $request, int $status, string $dataJson): string
+    /**
+     * @param array<string, string> $headers allowlisted host headers sealed into the envelope
+     */
+    public function sealJson(OpenedRequest $request, int $status, string $dataJson, array $headers = []): string
     {
         $minute = TimeFormat::minute($this->clock->now()->getTimestamp());
-        $key = Kdf::minuteKey($request->binding, $minute);
-        $envelope = new ResponseEnvelope($request->rid(), $request->method(), $request->path(), $minute, $status, $dataJson);
+        $key = Kdf::minuteKey($request->binding, $minute, Kdf::RESPONSE);
+        $envelope = new ResponseEnvelope($request->rid(), $request->method(), $request->path(), $minute, $status, $dataJson, null, $headers);
         $payload = SecretBox::seal($envelope->toJson(), $key);
         sodium_memzero($key);
 
@@ -43,7 +46,7 @@ final class ResponseSealer
      * @throws SealcommsException segment_out_of_range
      * @throws StorageObjectMissing
      */
-    public function sealSegment(OpenedRequest $request, DownloadSource $source): array
+    public function sealSegment(OpenedRequest $request, DownloadSource $source, array $headers = []): array
     {
         $size = $source->size();
         $bounds = SegmentBounds::compute($size, $this->segmentSize, $request->segment(), array_key_exists('segment', $request->payload->envelope));
@@ -56,9 +59,9 @@ final class ResponseSealer
         }
 
         $minute = TimeFormat::minute($this->clock->now()->getTimestamp());
-        $key = Kdf::minuteKey($request->binding, $minute);
+        $key = Kdf::minuteKey($request->binding, $minute, Kdf::RESPONSE);
         $descriptor = new DownloadDescriptor($source->name(), $source->type(), $size, $segment, $segments, $this->segmentSize, $firstBlock, $prefix, $etag);
-        $envelope = new ResponseEnvelope($request->rid(), $request->method(), $request->path(), $minute, 200, 'null', $descriptor);
+        $envelope = new ResponseEnvelope($request->rid(), $request->method(), $request->path(), $minute, 200, 'null', $descriptor, $headers);
         $payload = SecretBox::seal($envelope->toJson(), $key);
         $fileKey = Kdf::fileKey($key, $prefix);
         $body = implode('', FileBlocks::seal($fileKey, $prefix, $data, $firstBlock, $bounds->final));

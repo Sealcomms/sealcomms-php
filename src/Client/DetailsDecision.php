@@ -21,6 +21,8 @@ final class DetailsDecision
         public readonly ?string $incident = null,
         public readonly ?string $keyId = null,
         public readonly ?string $publicKey = null,
+        /** @var list<string>|null published exclusions (secure only) */
+        public readonly ?array $excludedRoutes = null,
     ) {
     }
 

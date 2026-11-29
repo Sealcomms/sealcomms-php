@@ -20,7 +20,29 @@ final class ResponseEnvelope
         public readonly int $status,
         public readonly string $dataJson = 'null',
         public readonly ?DownloadDescriptor $file = null,
+        /** @var array<string, string> sealed host headers, lowercase names */
+        public readonly array $headers = [],
     ) {
+    }
+
+    /**
+     * Headers object: lowercase names in byte order, string values.
+     *
+     * @param array<string, string> $headers
+     */
+    public static function headersJson(array $headers): string
+    {
+        $sorted = [];
+        foreach ($headers as $name => $value) {
+            $sorted[strtolower((string) $name)] = (string) $value;
+        }
+        ksort($sorted, SORT_STRING);
+        $parts = [];
+        foreach ($sorted as $name => $value) {
+            $parts[] = Json::encode((string) $name) . ':' . Json::encode($value);
+        }
+
+        return '{' . implode(',', $parts) . '}';
     }
 
     public function toJson(): string
@@ -31,6 +53,7 @@ final class ResponseEnvelope
             . ',"path":' . Json::encode($this->path)
             . ',"minute":' . Json::encode($this->minute)
             . ',"status":' . $this->status
+            . ',"headers":' . self::headersJson($this->headers)
             . ($this->file !== null ? ',"file":' . $this->file->toJson() : '')
             . ',"data":' . $this->dataJson . '}';
     }

@@ -23,7 +23,7 @@ final class DetailsTest extends TestCase
     {
         $d = $c['response']['sealcomms'];
         $s = $d['statement'];
-        $message = Signatures::detailsMessage($s['state'], $s['key_id'], $s['public_key'], $s['signed_at'], $s['audience']);
+        $message = Signatures::detailsMessage($s['state'], $s['key_id'], $s['public_key'], $s['signed_at'], $s['audience'], $s['params'], $s['exclusions']);
         self::assertSame($c['message'], $message);
         self::assertSame($c['message_hex'], bin2hex($message));
         $key = SigningKey::fromBase64($c['signing_secret_key_b64']);
@@ -32,9 +32,13 @@ final class DetailsTest extends TestCase
         if ($d['state'] === 'secure') {
             self::assertSame($d['key_id'], KeyId::of(base64_decode($d['public_key'])));
             self::assertSame($d['key_id'], $s['key_id']);
+            self::assertSame($s['params'], Signatures::paramsString($d['params']));
+            self::assertSame($s['exclusions'], Signatures::exclusionsDigest($d['excluded_routes']));
         } else {
             self::assertSame('', $s['key_id']);
             self::assertSame('', $s['public_key']);
+            self::assertSame('', $s['params']);
+            self::assertSame('', $s['exclusions']);
             self::assertArrayNotHasKey('public_key', $d);
         }
     }

@@ -22,7 +22,8 @@ final class QueryNormalizer
             $split = explode('=', $part, 2);
             $pairs[] = [self::decode($split[0]), self::decode($split[1] ?? '')];
         }
-        usort($pairs, static fn (array $a, array $b): int => strcmp($a[0], $b[0]) ?: strcmp($a[1], $b[1]));
+        // Stable sort by name only: values of one name keep their order (usort is stable since PHP 8.0).
+        usort($pairs, static fn (array $a, array $b): int => strcmp($a[0], $b[0]));
 
         return $pairs;
     }

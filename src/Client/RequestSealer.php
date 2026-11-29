@@ -34,7 +34,7 @@ final class RequestSealer
         ?string $nonce = null,
     ): SealedRequest {
         $minute = TimeFormat::minute($now);
-        $key = Kdf::minuteKey($binding, $minute);
+        $key = Kdf::minuteKey($binding, $minute, Kdf::REQUEST);
         $envelope = RequestEnvelope::withData(strtoupper($method), PathNormalizer::normalize($path), $query, $minute, $data, $segment, $files, $body);
         $nonce ??= random_bytes(Protocol::NONCE_BYTES);
 

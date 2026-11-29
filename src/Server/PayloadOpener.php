@@ -6,7 +6,7 @@ namespace Sealcomms\Server;
 
 use Sealcomms\Crypto\Kdf;
 use Sealcomms\Crypto\SecretBox;
-use Sealcomms\Encoding\Json;
+use Sealcomms\Encoding\StrictJson;
 use Sealcomms\Error\ErrorCode;
 use Sealcomms\Error\SealcommsException;
 use Sealcomms\Protocol;
@@ -29,13 +29,13 @@ final class PayloadOpener
         [$nonce, $box] = $split;
         foreach ([0, -60, 60] as $delta) {
             $minute = TimeFormat::minute($now + $delta);
-            $key = Kdf::minuteKey($binding, $minute);
+            $key = Kdf::minuteKey($binding, $minute, Kdf::REQUEST);
             $plain = SecretBox::open($box, $nonce, $key);
             if ($plain === null) {
                 sodium_memzero($key);
                 continue;
             }
-            $envelope = Json::isObjectText($plain) ? Json::decode($plain) : null;
+            $envelope = StrictJson::decodeObject($plain);
             if (!is_array($envelope) || ($envelope['v'] ?? null) !== Protocol::VERSION) {
                 throw SealcommsException::of(ErrorCode::InvalidPayload, 'envelope');
             }
@@ -52,7 +52,7 @@ final class PayloadOpener
             if (abs($offset) <= 1) {
                 continue;
             }
-            $key = Kdf::minuteKey($binding, TimeFormat::minute($now + 60 * $offset));
+            $key = Kdf::minuteKey($binding, TimeFormat::minute($now + 60 * $offset), Kdf::REQUEST);
             $opened = SecretBox::open($box, $nonce, $key) !== null;
             sodium_memzero($key);
             if ($opened) {

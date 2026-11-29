@@ -19,9 +19,51 @@ final class Signatures
         return Protocol::VERSION . "\nhandshake\n" . $id . "\n" . $publicKeyB64 . "\n" . $expiresAt . "\n" . $audience;
     }
 
-    public static function detailsMessage(string $state, string $keyId, string $publicKeyB64, string $signedAt, string $audience): string
+    public static function detailsMessage(string $state, string $keyId, string $publicKeyB64, string $signedAt, string $audience, string $params, string $exclusions): string
     {
-        return Protocol::VERSION . "\ndetails\n" . $state . "\n" . $keyId . "\n" . $publicKeyB64 . "\n" . $signedAt . "\n" . $audience;
+        return Protocol::VERSION . "\ndetails\n" . $state . "\n" . $keyId . "\n" . $publicKeyB64 . "\n" . $signedAt . "\n" . $audience
+            . "\n" . $params . "\n" . $exclusions;
+    }
+
+    public const PARAM_ORDER = ['block_size', 'segment_size', 'parallel_segments', 'window_minutes', 'nonce_bytes', 'replay_ttl'];
+
+    /**
+     * "block_size=B;segment_size=S;..." of the six positive integer params, or null when any is missing or invalid.
+     */
+    public static function paramsString(mixed $params): ?string
+    {
+        if (!is_array($params)) {
+            return null;
+        }
+        $parts = [];
+        foreach (self::PARAM_ORDER as $name) {
+            $value = $params[$name] ?? null;
+            if (!is_int($value) || $value < 1) {
+                return null;
+            }
+            $parts[] = $name . '=' . $value;
+        }
+
+        return implode(';', $parts);
+    }
+
+    /**
+     * hex(SHA-256(join("\n", sort_bytes(dedupe(list)))))[0..32], or null when not a list of strings.
+     */
+    public static function exclusionsDigest(mixed $list): ?string
+    {
+        if (!is_array($list) || !array_is_list($list)) {
+            return null;
+        }
+        foreach ($list as $item) {
+            if (!is_string($item)) {
+                return null;
+            }
+        }
+        $list = array_values(array_unique($list));
+        sort($list, SORT_STRING);
+
+        return substr(hash('sha256', implode("\n", $list)), 0, 32);
     }
 
     public static function sign(SigningKey $key, string $message): string

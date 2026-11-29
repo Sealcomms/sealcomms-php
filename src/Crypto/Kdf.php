@@ -11,9 +11,17 @@ use SodiumException;
 
 /**
  * Key derivations of SPEC 6.6, 6.7, 7.7 and 9.2 (keyed BLAKE2b-256 with ASCII labels).
+ *
+ * File keys derive from the minute key of the carrying envelope, so uploads use request keys and downloads response keys.
  */
 final class Kdf
 {
+    /** Browser-to-API payloads: requests and upload file keys. */
+    public const REQUEST = 'req';
+
+    /** API-to-browser payloads: responses, download descriptors and download file keys. */
+    public const RESPONSE = 'res';
+
     public static function blake2b(string $key, string $message): string
     {
         return sodium_crypto_generichash($message, $key, 32);
@@ -48,9 +56,18 @@ final class Kdf
         return $binding;
     }
 
-    public static function minuteKey(string $binding, string $minute): string
+    /**
+     * minute_key(dir, t) = BLAKE2b-256(key = binding, msg = "sealcomms-v1/minute/" || dir || "/" || MINUTE(t)) (SPEC 6.7).
+     *
+     * @param string $direction self::REQUEST or self::RESPONSE
+     */
+    public static function minuteKey(string $binding, string $minute, string $direction): string
     {
-        return self::blake2b($binding, Protocol::LABEL_MINUTE . $minute);
+        if ($direction !== self::REQUEST && $direction !== self::RESPONSE) {
+            throw new \InvalidArgumentException('direction must be "req" or "res"');
+        }
+
+        return self::blake2b($binding, Protocol::LABEL_MINUTE . $direction . '/' . $minute);
     }
 
     public static function fileKey(string $minuteKey, string $prefix): string

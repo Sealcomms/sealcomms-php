@@ -19,7 +19,9 @@ final class MinuteTest extends TestCase
             self::assertSame($c['minute'], TimeFormat::minute($c['timestamp']));
             self::assertSame($c['time'], TimeFormat::format($c['timestamp']));
             self::assertSame($c['timestamp'], TimeFormat::parse($c['time']));
-            self::assertSame($c['minute_key_hex'], bin2hex(Kdf::minuteKey(hex2bin($v['binding_hex']), $c['minute'])));
+            self::assertSame($c['request_minute_key_hex'], bin2hex(Kdf::minuteKey(hex2bin($v['binding_hex']), $c['minute'], Kdf::REQUEST)));
+            self::assertSame($c['response_minute_key_hex'], bin2hex(Kdf::minuteKey(hex2bin($v['binding_hex']), $c['minute'], Kdf::RESPONSE)));
+            self::assertNotSame($c['request_minute_key_hex'], $c['response_minute_key_hex']);
         }
     }
 
