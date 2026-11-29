@@ -2,7 +2,7 @@
 
 Framework-agnostic PHP core of **Sealcomms** (`sealcomms-v1`): end-to-end sealed transport between a browser, an optional BFF and a PHP API, built on libsodium (X25519, XSalsa20-Poly1305, Ed25519, BLAKE2b).
 
-The protocol is defined in [`sealcomms-spec`](../sealcomms-spec) (`SPEC.md`). This package implements the server side (configuration, handshake, details statement, request opening, replay protection, response sealing, files, incidents), a PSR-15 middleware, a BFF route signer and the client-side checks for PHP clients. It has no framework, storage or notification code: everything host-specific goes through small interfaces.
+The protocol is defined in [`sealcomms-spec`](../sealcomms-spec) (`SPEC.md`, draft 1.2.0). This package implements the server side (configuration, handshake, details statement, request opening, replay protection, response sealing, files, incidents), a PSR-15 middleware, a BFF route signer and the client-side checks for PHP clients. It has no framework, storage or notification code: everything host-specific goes through small interfaces.
 
 - PHP >= 8.2 with `ext-sodium`
 - Runtime dependencies: PSR interfaces only (`psr/http-message`, `psr/http-server-middleware`, `psr/http-factory`, `psr/event-dispatcher`, `psr/clock`, `psr/log`)
@@ -48,7 +48,8 @@ Non-environment options (third argument of `fromEnv`, or keys of `fromArray`):
 | `mount_path` | `''` | Prefix removed from request paths before matching endpoints and route patterns (e.g. `/api`). |
 | `handshake_routes` | `[]` | Routes that consume a handshake (login, password reset, ...). |
 | `excluded_routes` | `[]` | Routes outside the mechanism; must equal the client's list. |
-| `password_fields` | `password`, `password_confirmation`, `current_password`, `new_password` | Never altered by input normalization. |
+| `password_fields` | `password`, `password_confirmation`, `current_password`, `new_password` | Never altered by input normalization, at any depth. |
+| `handshake_server_time` | `true` | Add `server_time` to a 2xx JSON-object response of a handshake route that lacks it. The middleware option of the same name overrides it. |
 
 Route patterns use `*` as wildcard. A pattern starting with `/` is a path glob; any other pattern matches a route name (through the middleware's `route_name_resolver`) or the path without its leading `/`.
 
@@ -104,6 +105,7 @@ Put the middleware in front of the application routes. It:
 - answers `GET details`, `POST handshake` and `POST client-incidents` itself (`serve_endpoints`, default on) and serves the sealed `incidents` endpoint;
 - passes excluded routes, and everything while disabled, through untouched;
 - on protected routes resolves the binding (handshake or session), selects the carrier, opens the payload within the ±1 minute window, checks the route and the BFF signature, registers the nonce, decrypts uploads into temporary files, replaces and re-normalizes the input, runs the host action, and seals the response (JSON or download segment);
+- sends every sealed JSON response as HTTP 200, with the host status (204, 4xx, 5xx, ...) only inside the envelope;
 - rejects with the clear error body of SPEC 5.6 before the host action runs, emits the incident, and deletes temporary files on every exit path.
 
 The host action sees the decrypted input as parsed body (and uploaded files for multipart). Request attributes: `Attributes::OPENED` (`OpenedRequest`), `Attributes::SESSION_ID`, `Attributes::HANDSHAKE_ROUTE`, `Attributes::VIA_BFF`, and on handshake routes `Attributes::BINDING`.
@@ -141,7 +143,7 @@ $sessions->attach($newTokenId, $request->getAttribute(Attributes::BINDING));
 | Nonce store | `Store\NonceStore` | `RedisNonceStore` (shared), `InMemoryNonceStore` (tests) |
 | Rate limits (handshake, reports) | `RateLimit\RateLimiter` | `NonceStoreRateLimiter` on the nonce store |
 | Input normalization | `Server\InputNormalizer` | `DefaultInputNormalizer` (trim, empty -> null); `NullInputNormalizer` |
-| Download introspection | `Server\FileResponseInspector` / `DownloadSource` | attachment or non-JSON 2xx body; ETag header or SHA-256 of the content |
+| Download introspection | `Server\FileResponseInspector` / `DownloadSource` | 2xx attachment or non-empty body with a non-JSON content type (JSON-typed responses are never downloads); ETag header or SHA-256 of the content |
 | Incidents | PSR-14 `EventDispatcherInterface` | `Incident\ListenerDispatcher` for `IncidentListener` instances |
 | Clock | PSR-20 `ClockInterface` | `SystemClock` |
 
@@ -160,17 +162,21 @@ if (!$signer->isConfigured()) {
 }
 
 // $browserRequest: the incoming request; $apiRequest: the request the BFF sends to the API.
-$apiRequest = $signer->sign($apiRequest, $browserRequest, $browserRequest->getMethod(), $browserRequest->getUri()->getPath());
+try {
+    $apiRequest = $signer->sign($apiRequest, $browserRequest, $browserRequest->getMethod(), $browserRequest->getUri()->getPath());
+} catch (Sealcomms\Bff\InvalidCarrierException) {
+    return $signer->invalidPayloadResponse(); // clear 400 invalid_payload; the API is not called
+}
 foreach (BffSigner::forwardedHeaders($publicHost, $scheme, $clientIp) as $name => $value) {
     $apiRequest = $apiRequest->withHeader($name, $value);
 }
 ```
 
-`sign()` takes the nonce from `x-sealcomms-proof`, the JSON body `request` or `x-sealcomms-nonce` (multipart), overwrites any incoming route headers, and adds none when the request carries no sealed payload. Bodies, proof headers and response headers are forwarded untouched.
+`sign()` takes the nonce from `x-sealcomms-proof`, the JSON body `request` or `x-sealcomms-nonce` (multipart), overwrites any incoming route headers, and adds none when the request carries no sealed payload. A carrier that is present but undecodable (bad base64, under 40 bytes, a nonce header that is not 24 bytes, multipart without `x-sealcomms-nonce`) throws `InvalidCarrierException`. Bodies, proof headers and response headers are forwarded untouched.
 
 ## PHP clients
 
-`Client\DetailsDecider`, `Client\HandshakeVerifier`, `Client\RequestSealer`, `Client\ResponseOpener` and `Client\SessionSnapshot` implement the client checks of SPEC 8 for server-to-server callers and tests. Pinned keys come from build-time configuration (8.10).
+`Client\DetailsDecider`, `Client\HandshakeVerifier`, `Client\RequestSealer`, `Client\ResponseOpener` and `Client\SessionSnapshot` implement the client checks of SPEC 8 for server-to-server callers and tests. Pinned keys come from build-time configuration (8.10). Unsigned answers are accepted only with no pins and `$dev = true` (last argument of `decide()` / `verify()`). `ResponseOpener` requires HTTP 200; read the host status with `OpenedResponse::status()`.
 
 ## Security notes
 
