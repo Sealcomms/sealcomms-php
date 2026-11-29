@@ -31,3 +31,21 @@ Also changed in 1.2.0 and implemented:
 
 - Sealed JSON responses use HTTP 200 and the host status lives only in the envelope.
 - A BFF answers undecodable carriers with a clear `400 invalid_payload`.
+
+## Open points found while implementing 1.3.0
+
+1. **Global handshake cap (5.2).** Counting "issued and not consumed" exactly needs a counter per handshake lifetime. This package keeps an estimate: the handshakes issued in the current and previous TTL windows (atomic counters in the nonce store, through the new `NonceStore::increment()`), minus the consumed ones, which are decremented in the current window. Consumed handshakes therefore free capacity a little late. Suggest allowing an estimate explicitly, or defining the counting window.
+2. **State incidents per request (12.2, e2e B1/B2).** "Raised by every failing occurrence" is noisy without shared state, and a clear needs to know what was raised. Implemented:
+   - The open state is kept in a shared `IncidentStateStore`. The default is a local directory, because 12.3 says this must not depend on the nonce store.
+   - A raise is emitted at most once per 60 s while the incident is open (configurable; 0 = every occurrence, the literal reading).
+   - The first recovery after a raise emits exactly one clear.
+   - `production_disable_attempt` is emitted at most once per hour across requests.
+   - Suggest ratifying a throttled raise, or stating that hosts dedupe.
+3. **Uploads refused by PHP (e2e O1).** A part over `upload_max_filesize`, or a body over `post_max_size`, is not tampering, but 11.1 offers only `file_invalid` (an incident). Implemented two codes outside 11.1, with no incident:
+   - `413 payload_too_large`: `UPLOAD_ERR_INI_SIZE`, `UPLOAD_ERR_FORM_SIZE`, or `CONTENT_LENGTH` over `post_max_size`.
+   - `400 upload_failed`: the other PHP receive errors (partial, no temporary directory, cannot write, extension).
+
+   Clients that do not know them show `sealcomms.generic`. Suggest adding both to 11.1, with the message key `sealcomms.file`.
+4. **Response headers on downloads (5.5, 6.9).** The descriptor envelope has `headers` too. Implemented: allowlisted headers are sealed there as well, except those the download table strips (`content-disposition` and the others; name and size are in the descriptor).
+5. **Eviction-policy check cost (4.5).** The check reads `CONFIG GET maxmemory-policy`, which costs one Redis round trip per request under PHP-FPM. The Redis store caches it per instance; adapters may cache it longer.
+6. **`HEAD` before carrier selection (7.1).** Implemented in the order given, after the key is resolved. A `HEAD` on a handshake route therefore burns the handshake.

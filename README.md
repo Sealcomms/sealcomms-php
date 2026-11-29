@@ -2,7 +2,7 @@
 
 Framework-agnostic PHP core of **Sealcomms** (`sealcomms-v1`): end-to-end sealed transport between a browser, an optional BFF and a PHP API, built on libsodium (X25519, XSalsa20-Poly1305, Ed25519, BLAKE2b).
 
-The protocol is defined in [`sealcomms-spec`](../sealcomms-spec) (`SPEC.md`, draft 1.2.0). This package implements the server side (configuration, handshake, details statement, request opening, replay protection, response sealing, files, incidents), a PSR-15 middleware, a BFF route signer and the client-side checks for PHP clients. It has no framework, storage or notification code: everything host-specific goes through small interfaces.
+The protocol is defined in [`sealcomms-spec`](../sealcomms-spec) (`SPEC.md`, draft 1.3.0). This package implements the server side (configuration, handshake, details statement, request opening, replay protection, response sealing, files, incidents), a PSR-15 middleware, a BFF route signer and the client-side checks for PHP clients. It has no framework, storage or notification code: everything host-specific goes through small interfaces.
 
 - PHP >= 8.2 with `ext-sodium`
 - Runtime dependencies: PSR interfaces only (`psr/http-message`, `psr/http-server-middleware`, `psr/http-factory`, `psr/event-dispatcher`, `psr/clock`, `psr/log`)
@@ -27,11 +27,12 @@ composer require santosalan/sealcomms-php
 | `SEALCOMMS_SIGNING_PREVIOUS_PUBLIC_KEY` | empty | Base64 of a 32-byte Ed25519 public key; published during a rotation. Current, next and previous must differ. |
 | `SEALCOMMS_BFF_CLIENTS` | empty | Comma-separated ids matching `^[a-z0-9][a-z0-9_-]{0,31}$`. |
 | `SEALCOMMS_BFF_SECRET_<ID>` | — | One per id (`<ID>` upper-cased, `-` -> `_`), at least 32 bytes, pairwise distinct. |
-| `SEALCOMMS_NONCE_STORE` | `redis` | Name of the store; the host resolves it to a `NonceStore`. |
+| `SEALCOMMS_NONCE_STORE` | `redis` | Name of the store; the host resolves it to a `NonceStore`. It must be dedicated (its own Redis instance or database index); in production a store whose `identity()` equals one of `host_store_identities`, or whose eviction policy is not `noeviction`, is `misconfigured`. |
 | `SEALCOMMS_REQUIRE_SHARED_STORE` | `true` | Only an explicit false outside production allows a non-shared store. |
 | `SEALCOMMS_HANDSHAKE_TTL` | `120` | Integer 30..300. |
-| `SEALCOMMS_HANDSHAKE_PER_MINUTE` | `5` | Integer >= 1, per client IP. |
-| `SEALCOMMS_REPLAY_TTL` | `180` | Integer >= 180. |
+| `SEALCOMMS_HANDSHAKE_PER_MINUTE` | `5` | Integer >= 1, per client rate key (IPv4 address, or IPv6 /64). |
+| `SEALCOMMS_HANDSHAKE_MAX_OUTSTANDING` | `10000` | Integer >= 100; global cap on handshakes issued and not consumed. |
+| `SEALCOMMS_REPLAY_TTL` | `240` | Integer >= 240. |
 | `SEALCOMMS_SEGMENT_MIB` | `4` | Integer 1..16. |
 | `SEALCOMMS_PARALLEL_SEGMENTS` | `2` | Integer 1..8. |
 | `SEALCOMMS_PRELOGIN_REPORTS_PER_MINUTE` | `5` | Integer >= 1, per client IP. |
@@ -49,9 +50,14 @@ Non-environment options (third argument of `fromEnv`, or keys of `fromArray`):
 | `handshake_routes` | `[]` | Routes that consume a handshake (login, password reset, ...). |
 | `excluded_routes` | `[]` | Routes outside the mechanism; must equal the client's list. |
 | `password_fields` | `password`, `password_confirmation`, `current_password`, `new_password` | Never altered by input normalization, at any depth. |
+| `environment` | — | Deployment environment name. Everything except `local`, `testing` and `development` is production; `fromArray($values)` / `fromEnv($env)` derive production from it when the second argument is null. |
+| `published_exclusions` | `[]` | Browser-facing path patterns clients may send in plain; signed in the details statement. |
+| `response_headers` | `location`, `content-disposition`, `content-language`, `retry-after`, `x-total-count` | Host headers moved into the sealed envelope (`set-cookie` and hop-by-hop headers are refused). |
+| `bff_routes` | `{}` | Per BFF client, a list of `{"browser": "<M> <path pattern>", "api": "<M> <path pattern>"}`; `{name}` placeholders must capture the same segment on both sides. Required for every client in production; outside production a client without an entry may use every route (warning). |
+| `host_store_identities` | `[]` | Connection identities of the host's cache, session and queue stores, for the dedication check. |
 | `handshake_server_time` | `true` | Add `server_time` to a 2xx JSON-object response of a handshake route that lacks it. The middleware option of the same name overrides it. |
 
-Route patterns use `*` as wildcard. A pattern starting with `/` is a path glob; any other pattern matches a route name (through the middleware's `route_name_resolver`) or the path without its leading `/`.
+Route patterns (SPEC 4.6): a pattern starting with `/` matches only request paths, any other only route names (through the middleware's `route_name_resolver`). `*` matches one non-empty segment, `**` zero or more segments, `{name}` one captured segment (meaningful in `bff_routes`). An invalid pattern makes the server `misconfigured`.
 
 State: `$config->state($store)` is `secure`, `plain` (disabled) or `misconfigured`.
 
@@ -105,7 +111,9 @@ Put the middleware in front of the application routes. It:
 - answers `GET details`, `POST handshake` and `POST client-incidents` itself (`serve_endpoints`, default on) and serves the sealed `incidents` endpoint;
 - passes excluded routes, and everything while disabled, through untouched;
 - on protected routes resolves the binding (handshake or session), selects the carrier, opens the payload within the ±1 minute window, checks the route and the BFF signature, registers the nonce, decrypts uploads into temporary files, replaces and re-normalizes the input, runs the host action, and seals the response (JSON or download segment);
-- sends every sealed JSON response as HTTP 200, with the host status (204, 4xx, 5xx, ...) only inside the envelope;
+- sends every sealed JSON response as HTTP 200, with the host status (204, 4xx, 5xx, ...) and the `response_headers` only inside the envelope;
+- refuses HEAD on protected routes (`405 unsupported_method`), BFF route pairs outside `bff_routes` (`403 route_not_allowed`) and sessions used through another BFF client than the login (`403 client_mismatch`);
+- answers uploads refused by PHP limits with `413 payload_too_large` (size) or `400 upload_failed` (other receive errors), without an incident;
 - rejects with the clear error body of SPEC 5.6 before the host action runs, emits the incident, and deletes temporary files on every exit path.
 
 The host action sees the decrypted input as parsed body (and uploaded files for multipart). Request attributes: `Attributes::OPENED` (`OpenedRequest`), `Attributes::SESSION_ID`, `Attributes::HANDSHAKE_ROUTE`, `Attributes::VIA_BFF`, and on handshake routes `Attributes::BINDING`.
@@ -124,17 +132,22 @@ final class TokenBinding implements SessionBinding
         $token = $this->tokens->fromRequest($request);          // null when expired or revoked
         $binding = $token ? $this->decrypt($token->sealcomms_binding) : null; // null when undecryptable
 
-        return $binding === null ? null : new ResolvedSession((string) $token->id, $binding, (string) $token->user_id);
+        // A record stored before the bff_client field existed must resolve to null.
+        return $binding === null ? null : new ResolvedSession((string) $token->id, $binding, (string) $token->user_id, $token->sealcomms_bff_client);
     }
 
-    public function attach(string $sessionId, string $binding): void { /* store encrypted with the session */ }
+    public function attach(string $sessionId, string $binding, ?string $bffClient): void { /* store encrypted with the session */ }
+
+    public function confirm(ServerRequestInterface $request, string $sessionId): bool { /* the host authenticated this session */ }
 
     public function detach(string $sessionId): void { /* delete with the session */ }
 }
 
 // In the login action (a handshake route):
-$sessions->attach($newTokenId, $request->getAttribute(Attributes::BINDING));
+$sessions->attach($newTokenId, $request->getAttribute(Attributes::BINDING), $request->getAttribute(Attributes::BFF_CLIENT));
 ```
+
+When the host resolves sessions from more than one credential, add `Http\ConfirmSessionMiddleware` after the host's authentication middleware (inside `SealcommsMiddleware`): it calls `confirm()` and refuses a mismatch with `401 missing_key` before the action runs.
 
 ### Other host hooks
 
@@ -145,9 +158,10 @@ $sessions->attach($newTokenId, $request->getAttribute(Attributes::BINDING));
 | Input normalization | `Server\InputNormalizer` | `DefaultInputNormalizer` (trim, empty -> null); `NullInputNormalizer` |
 | Download introspection | `Server\FileResponseInspector` / `DownloadSource` | 2xx attachment or non-empty body with a non-JSON content type (JSON-typed responses are never downloads); ETag header or SHA-256 of the content |
 | Incidents | PSR-14 `EventDispatcherInterface` | `Incident\ListenerDispatcher` for `IncidentListener` instances |
+| Incident state | `Incident\IncidentStateStore` | `FileIncidentStateStore` in the system temp directory (shared by all PHP-FPM workers, independent of Redis); `InMemoryIncidentStateStore` for long-running workers and tests |
 | Clock | PSR-20 `ClockInterface` | `SystemClock` |
 
-Incidents are `Incident\IncidentEvent` objects (`type`, `severity`, `state` raise/clear for state incidents, `verified`, `code`, `http_status`, `context`). Listener exceptions are swallowed and logged without context.
+Incidents are `Incident\IncidentEvent` objects (`type`, `severity`, `state` raise/clear for state incidents, `verified`, `code`, `http_status`, `context`). Listener exceptions are swallowed and logged without context. State incidents keep their open state in the incident state store, so they work per request: a raise is emitted at most once a minute while open, and the first recovery emits one clear. `production_disable_attempt` is emitted at most once an hour.
 
 The building blocks are public for adapters that do not use PSR-7 end to end: `DetailsService`, `HandshakeService`, `PayloadOpener`, `RouteBinding`, `ReplayGuard`, `ResponseSealer`, `UploadDecryptor`, `ClientIncidentService`, `ErrorResponder`.
 
@@ -167,7 +181,8 @@ try {
 } catch (Sealcomms\Bff\InvalidCarrierException) {
     return $signer->invalidPayloadResponse(); // clear 400 invalid_payload; the API is not called
 }
-foreach (BffSigner::forwardedHeaders($publicHost, $scheme, $clientIp) as $name => $value) {
+// Incoming x-forwarded-* are read only from the BFF's own trusted proxies; the peer is appended to x-forwarded-for.
+foreach (BffSigner::forwardedFrom($browserRequest, new Sealcomms\Net\TrustedProxies($bffTrustedProxies)) as $name => $value) {
     $apiRequest = $apiRequest->withHeader($name, $value);
 }
 ```
@@ -176,7 +191,7 @@ foreach (BffSigner::forwardedHeaders($publicHost, $scheme, $clientIp) as $name =
 
 ## PHP clients
 
-`Client\DetailsDecider`, `Client\HandshakeVerifier`, `Client\RequestSealer`, `Client\ResponseOpener` and `Client\SessionSnapshot` implement the client checks of SPEC 8 for server-to-server callers and tests. Pinned keys come from build-time configuration (8.10). Unsigned answers are accepted only with no pins and `$dev = true` (last argument of `decide()` / `verify()`). `ResponseOpener` requires HTTP 200; read the host status with `OpenedResponse::status()`.
+`Client\DetailsDecider`, `Client\HandshakeVerifier`, `Client\RequestSealer`, `Client\ResponseOpener` and `Client\SessionSnapshot` implement the client checks of SPEC 8 for server-to-server callers and tests. Pinned keys come from build-time configuration (8.10). Unsigned answers are accepted only with no pins and `$dev = true` (last argument of `decide()` / `verify()`). `ResponseOpener` requires HTTP 200; read the host status and the sealed headers with `OpenedResponse::status()` / `headers()`; never trust wire headers. `PlainRouting::allowed()` decides whether a route may be sent in plain (local and verified published exclusions).
 
 ## Security notes
 
@@ -186,6 +201,7 @@ foreach (BffSigner::forwardedHeaders($publicHost, $scheme, $clientIp) as $name =
 - Handshake secrets are single use (atomic take) and stored encrypted with a key derived from the transport key.
 - The reverse proxy must strip `x-sealcomms-client`, `x-sealcomms-route` and `x-sealcomms-route-signature` from browser requests, set the forwarding headers, and list the BFF in `SEALCOMMS_TRUSTED_PROXIES`.
 - Set `SEALCOMMS_REQUIRE_ROUTE_SIGNATURE=true` when browsers reach the API only through BFFs.
+- PHP (`upload_max_filesize`, `post_max_size`) and web server limits apply to the encrypted size: 17 bytes per 64 KiB block plus multipart overhead.
 - Responses served directly by the web server (`x-accel-redirect`, `x-sendfile`) are refused with `500 unsupported_response`.
 - Store session bindings encrypted at rest; treat an undecryptable binding as absent.
 
