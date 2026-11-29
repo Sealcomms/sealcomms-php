@@ -70,11 +70,13 @@ final class ServerFlowTest extends TestCase
         self::assertSame('secure', $details['sealcomms']['state']);
         self::assertArrayNotHasKey('statement', $details['sealcomms']);
         self::assertSame('', $details['sealcomms']['signing_key_id']);
-        self::assertSame('secure', DetailsDecider::decide($details, [], Harness::AUDIENCE, Harness::NOW)->outcome);
+        self::assertSame('secure', DetailsDecider::decide($details, [], Harness::AUDIENCE, Harness::NOW, true)->outcome);
+        self::assertSame('unavailable', DetailsDecider::decide($details, [], Harness::AUDIENCE, Harness::NOW)->outcome, 'no pins without dev');
         self::assertSame('details_signature', DetailsDecider::decide($details, [Keys::signingCurrentPublic()], Harness::AUDIENCE, Harness::NOW)->incident);
         $handshake = $h->handshake();
         self::assertNull($handshake['signature']);
-        self::assertSame('unverified', HandshakeVerifier::verify($handshake, [], Harness::AUDIENCE, Harness::NOW)->result);
+        self::assertSame('unverified', HandshakeVerifier::verify($handshake, [], Harness::AUDIENCE, Harness::NOW, true)->result);
+        self::assertSame('invalid', HandshakeVerifier::verify($handshake, [], Harness::AUDIENCE, Harness::NOW)->result);
     }
 
     public function testHandshakeIsSignedForTheAudienceAndExpires(): void
@@ -166,10 +168,11 @@ final class ServerFlowTest extends TestCase
         $h->handler->respond = static fn (ServerRequestInterface $r) => new Response(422, ['content-type' => 'application/json', 'x-custom' => 'kept'], "{\n  \"errors\": {\"page\": [\"invalid\"]},\n  \"empty\": {}\n}");
         $result = $h->sealed('tok', $binding, 'GET', '/api/v1/notes?page=2&filter%5Bstatus%5D=open');
         $response = $result['response'];
-        self::assertSame(422, $response->getStatusCode());
+        self::assertSame(200, $response->getStatusCode(), 'sealed JSON always travels as HTTP 200');
         self::assertSame('kept', $response->getHeaderLine('x-custom'));
         self::assertSame('no-store', $response->getHeaderLine('cache-control'));
         $opened = $h->open($binding, $result['sealed'], $response);
+        self::assertSame(422, $opened->status());
         self::assertSame(['errors' => ['page' => ['invalid']], 'empty' => []], $opened->data());
         self::assertSame('{"errors":{"page":["invalid"]},"empty":{}}', json_encode(json_decode((string) sodium_crypto_secretbox_open(substr(base64_decode(Harness::json($response)['response']), 24), substr(base64_decode(Harness::json($response)['response']), 0, 24), $opened->minuteKey))->data));
         self::assertNull($h->handler->last->getParsedBody());
@@ -195,10 +198,12 @@ final class ServerFlowTest extends TestCase
         $h->handler->respond = static fn () => new Response(500, ['content-type' => 'text/html'], '<h1>Oops</h1>');
         $result = $h->sealed('tok', $binding, 'POST', '/api/v1/notes', ['a' => 1]);
         self::assertSame('<h1>Oops</h1>', $h->open($binding, $result['sealed'], $result['response'])->data());
+        self::assertSame(500, $h->open($binding, $result['sealed'], $result['response'])->status());
 
         $h->handler->respond = static fn () => new Response(204);
         $result = $h->sealed('tok', $binding, 'DELETE', '/api/v1/notes/7', ['reason' => ' r ']);
-        self::assertSame(204, $result['response']->getStatusCode());
+        self::assertSame(200, $result['response']->getStatusCode());
+        self::assertSame(204, $h->open($binding, $result['sealed'], $result['response'])->status());
         self::assertNull($h->open($binding, $result['sealed'], $result['response'])->data());
         self::assertSame(['reason' => 'r'], $h->handler->last->getParsedBody());
     }
@@ -414,5 +419,19 @@ final class ServerFlowTest extends TestCase
         self::assertSame(200, $h->send($h->request('GET', '/api/sealcomms/details'))->getStatusCode());
         self::assertSame('secure', Harness::json($h->send($h->request('GET', '/api/sealcomms/details')))['sealcomms']['state']);
         self::assertSame(200, $h->login('tok')['response']->getStatusCode());
+    }
+
+    public function testHandshakeServerTimeOption(): void
+    {
+        $off = new Harness(['handshake_server_time' => 'false']);
+        self::assertFalse($off->config->handshakeServerTime);
+        $login = $off->login('tok');
+        self::assertArrayNotHasKey('server_time', $off->open($login['binding'], $login['sealed'], $login['response'])->data());
+
+        $override = new Harness([], false, null, ['handshake_server_time' => false]);
+        $login = $override->login('tok');
+        self::assertArrayNotHasKey('server_time', $override->open($login['binding'], $login['sealed'], $login['response'])->data());
+
+        self::assertTrue((new Harness())->config->handshakeServerTime);
     }
 }

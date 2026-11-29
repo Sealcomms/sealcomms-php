@@ -7,7 +7,8 @@ namespace Sealcomms\Server;
 use Psr\Http\Message\ResponseInterface;
 
 /**
- * A 2xx response is a download when it is an attachment or its non-empty body is not JSON (SPEC 7.5).
+ * A 2xx response is a download when it is an attachment or its non-empty body has a non-JSON content type;
+ * a JSON-typed response is never a download (SPEC 7.5).
  */
 final class DefaultFileResponseInspector implements FileResponseInspector
 {
@@ -15,6 +16,9 @@ final class DefaultFileResponseInspector implements FileResponseInspector
     {
         $status = $response->getStatusCode();
         if ($status < 200 || $status > 299) {
+            return null;
+        }
+        if (ResponseBody::isJsonType($response->getHeaderLine('content-type'))) {
             return null;
         }
         $disposition = $response->getHeaderLine('content-disposition');

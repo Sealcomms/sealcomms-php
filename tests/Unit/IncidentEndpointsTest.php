@@ -52,9 +52,10 @@ final class IncidentEndpointsTest extends TestCase
         self::assertSame('tok', $event->context['session_id']);
 
         $invalid = $h->sealed('tok', $binding, 'POST', '/sealcomms/incidents', ['code' => 'nope']);
-        self::assertSame(422, $invalid['response']->getStatusCode());
+        self::assertSame(200, $invalid['response']->getStatusCode());
+        self::assertSame(422, $h->open($binding, $invalid['sealed'], $invalid['response'])->status());
         $limited = $h->sealed('tok', $binding, 'POST', '/sealcomms/incidents', ['code' => 'file_invalid']);
-        self::assertSame(429, $limited['response']->getStatusCode());
+        self::assertSame(429, $h->open($binding, $limited['sealed'], $limited['response'])->status());
         self::assertSame(['error' => 'rate_limited'], $h->open($binding, $limited['sealed'], $limited['response'])->data());
         self::assertSame(1, $h->handler->calls, 'the host never sees incident reports');
     }

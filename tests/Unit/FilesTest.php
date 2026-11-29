@@ -56,8 +56,10 @@ final class FilesTest extends TestCase
             ]));
         };
         $response = $h->send($request);
-        self::assertSame(201, $response->getStatusCode());
-        $data = $h->open($binding, $sealed, $response)->data();
+        self::assertSame(200, $response->getStatusCode());
+        $opened = $h->open($binding, $sealed, $response);
+        self::assertSame(201, $opened->status());
+        $data = $opened->data();
         self::assertSame(['name' => 'résumé.pdf', 'type' => 'application/pdf', 'sha' => hash('sha256', $one), 'empty' => 0, 'parsed' => ['description' => 'Attachment']], $data);
         self::assertFileDoesNotExist($paths[0]);
     }
@@ -154,6 +156,11 @@ final class FilesTest extends TestCase
         self::assertSame(['empty.bin', 0, 1, 'abc123', 'application/octet-stream'], [$file->name, $file->size, $file->segments, $file->etag, $file->type]);
         self::assertSame('', FileBlocks::open((string) $result['response']->getBody(), Kdf::fileKey($opened->minuteKey, $file->prefix), $file->prefix, 0, 65536, 0, true));
 
+        $h->handler->respond = static fn () => new Response(200, ['content-type' => 'application/json', 'content-disposition' => 'attachment; filename="x.json"'], '{broken');
+        $json = $h->sealed('tok', $binding, 'GET', '/api/v1/export.json');
+        self::assertFalse($json['response']->hasHeader('x-sealcomms-envelope'), 'a JSON-typed response is never a download');
+        self::assertSame('{broken', $h->open($binding, $json['sealed'], $json['response'])->data());
+
         $h->handler->respond = static fn () => new Response(200, ['content-type' => 'text/csv'], "a,b\n1,2\n");
         $csv = $h->sealed('tok', $binding, 'GET', '/api/v1/export.csv');
         self::assertTrue($csv['response']->hasHeader('x-sealcomms-envelope'), 'a 2xx non-JSON body is a download');
@@ -172,7 +179,9 @@ final class FilesTest extends TestCase
         $h->middleware = new \Sealcomms\Http\SealcommsMiddleware($server, $h->factory, $h->factory, $h->factory);
         $binding = $h->login('tok')['binding'];
         $result = $h->sealed('tok', $binding, 'GET', '/api/v1/files/9');
-        self::assertSame(404, $result['response']->getStatusCode());
-        self::assertNull($h->open($binding, $result['sealed'], $result['response'])->data());
+        self::assertSame(200, $result['response']->getStatusCode());
+        $opened = $h->open($binding, $result['sealed'], $result['response']);
+        self::assertSame(404, $opened->status());
+        self::assertNull($opened->data());
     }
 }

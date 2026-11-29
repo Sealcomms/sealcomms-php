@@ -83,6 +83,7 @@ final class Config
     public readonly RoutePatterns $excludedRoutes;
     /** @var list<string> */
     public readonly array $passwordFields;
+    public readonly bool $handshakeServerTime;
 
     /** @var list<string> */
     private array $problems = [];
@@ -130,6 +131,7 @@ final class Config
         $this->excludedRoutes = new RoutePatterns(self::stringList($values['excluded_routes'] ?? []));
         $fields = $values['password_fields'] ?? self::DEFAULT_PASSWORD_FIELDS;
         $this->passwordFields = self::stringList($fields);
+        $this->handshakeServerTime = !self::explicitlyFalse($values['handshake_server_time'] ?? true);
     }
 
     /**
@@ -142,7 +144,7 @@ final class Config
 
     /**
      * Builds the configuration from SEALCOMMS_* variables plus the non-environment options
-     * (endpoints, mount_path, handshake_routes, excluded_routes, password_fields).
+     * (endpoints, mount_path, handshake_routes, excluded_routes, password_fields, handshake_server_time).
      *
      * @param array<string, mixed> $env
      * @param array<string, mixed> $options

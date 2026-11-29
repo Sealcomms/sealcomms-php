@@ -21,6 +21,7 @@ use Sealcomms\Protocol;
 use Sealcomms\Route\PathNormalizer;
 use Sealcomms\Server\Carrier;
 use Sealcomms\Server\CarrierSelector;
+use Sealcomms\Server\EnvelopeCheck;
 use Sealcomms\Server\HandshakeStore;
 use Sealcomms\Server\IncidentContext;
 use Sealcomms\Server\OpenedRequest;
@@ -43,7 +44,8 @@ use Sealcomms\Time\TimeFormat;
  * Options:
  * - serve_endpoints (bool, true): answer the four endpoints here.
  * - route_name_resolver (callable(ServerRequestInterface): ?string, null): route names for patterns and incidents.
- * - inject_login_server_time (bool, true): add "server_time" to an object response of a handshake route.
+ * - handshake_server_time (bool): overrides the config key of the same name (default true): add "server_time"
+ *   to a 2xx JSON-object response of a handshake route that lacks it. "inject_login_server_time" is a deprecated alias.
  * - use_request_uri (bool, true): read the raw path and query from REQUEST_URI when present.
  * - temp_dir (string|null): directory for decrypted uploads.
  */
@@ -75,7 +77,7 @@ final class SealcommsMiddleware implements MiddlewareInterface
         $this->uploads = new UploadDecryptor($streams, $uploadedFiles);
         $this->routeNameResolver = $options['route_name_resolver'] ?? null;
         $this->serveEndpoints = (bool) ($options['serve_endpoints'] ?? true);
-        $this->injectServerTime = (bool) ($options['inject_login_server_time'] ?? true);
+        $this->injectServerTime = (bool) ($options['handshake_server_time'] ?? $options['inject_login_server_time'] ?? $server->config->handshakeServerTime);
         $this->useRequestUri = (bool) ($options['use_request_uri'] ?? true);
         $this->tempDir = isset($options['temp_dir']) && is_string($options['temp_dir']) ? $options['temp_dir'] : null;
     }
@@ -185,15 +187,15 @@ final class SealcommsMiddleware implements MiddlewareInterface
 
         $bodyless = in_array($method, ['GET', 'HEAD', 'DELETE'], true);
         $raw = $carrier->kind === Carrier::PROOF && $carrier->hasBody;
-        if ($raw && (!array_key_exists('body', $envelope) || $bodyless)) {
-            throw SealcommsException::of(ErrorCode::PlainBody, 'body without descriptor');
+        if ($raw && $bodyless) {
+            throw SealcommsException::of(ErrorCode::PlainBody, 'body on a bodyless method');
         }
-        if (array_key_exists('body', $envelope) && !$raw) {
-            throw SealcommsException::of(ErrorCode::FileManifest, 'body descriptor without raw body');
-        }
-        if (array_key_exists('files', $envelope) && $carrier->kind !== Carrier::MULTIPART) {
-            throw SealcommsException::of(ErrorCode::FileManifest, 'manifest outside multipart');
-        }
+        EnvelopeCheck::check(match (true) {
+            $carrier->kind === Carrier::MULTIPART => EnvelopeCheck::MULTIPART,
+            $carrier->kind === Carrier::JSON => EnvelopeCheck::JSON_BODY,
+            $raw => EnvelopeCheck::PROOF_WITH_BODY,
+            default => EnvelopeCheck::PROOF,
+        }, $envelope, $carrier->kind === Carrier::MULTIPART ? array_map('strval', array_keys($request->getUploadedFiles())) : []);
 
         if ($this->server->replay === null) {
             throw SealcommsException::of(ErrorCode::Misconfigured);
@@ -305,17 +307,18 @@ final class SealcommsMiddleware implements MiddlewareInterface
             }
         }
 
-        return $this->sealedJson($opened, $status, $dataJson, $headers, $response->getReasonPhrase());
+        return $this->sealedJson($opened, $status, $dataJson, $headers);
     }
 
     /**
      * @param array<string, list<string>> $headers
      */
-    private function sealedJson(OpenedRequest $opened, int $status, string $dataJson, array $headers, string $reason = ''): ResponseInterface
+    private function sealedJson(OpenedRequest $opened, int $status, string $dataJson, array $headers): ResponseInterface
     {
         $payload = $this->server->sealer->sealJson($opened, $status, $dataJson);
         $body = '{"response":' . Json::encode($payload) . '}';
-        $out = $this->responses->createResponse($status, $reason);
+        // Sealed JSON always travels as HTTP 200; the host status is authoritative inside the envelope.
+        $out = $this->responses->createResponse(200);
         foreach ($headers as $name => $values) {
             $out = $out->withHeader($name, $values);
         }

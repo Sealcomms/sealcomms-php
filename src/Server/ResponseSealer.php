@@ -10,7 +10,6 @@ use Sealcomms\Crypto\Kdf;
 use Sealcomms\Crypto\SecretBox;
 use Sealcomms\Envelope\DownloadDescriptor;
 use Sealcomms\Envelope\ResponseEnvelope;
-use Sealcomms\Error\ErrorCode;
 use Sealcomms\Error\SealcommsException;
 use Sealcomms\Protocol;
 use Sealcomms\Time\TimeFormat;
@@ -46,15 +45,9 @@ final class ResponseSealer
      */
     public function sealSegment(OpenedRequest $request, DownloadSource $source): array
     {
-        $segment = $request->segment() ?? 0;
         $size = $source->size();
-        $segments = max(1, intdiv($size + $this->segmentSize - 1, $this->segmentSize));
-        if (!is_int($segment) || $segment < 0 || $segment >= $segments) {
-            throw SealcommsException::of(ErrorCode::SegmentOutOfRange);
-        }
-        $offset = $segment * $this->segmentSize;
-        $length = max(0, min($this->segmentSize, $size - $offset));
-        $firstBlock = intdiv($offset, Protocol::BLOCK_SIZE);
+        $bounds = SegmentBounds::compute($size, $this->segmentSize, $request->segment(), array_key_exists('segment', $request->payload->envelope));
+        [$segment, $segments, $offset, $length, $firstBlock] = [$bounds->segment, $bounds->segments, $bounds->offset, $bounds->length, $bounds->firstBlock];
         $prefix = random_bytes(Protocol::PREFIX_BYTES);
         $etag = $source->etag();
         $data = $source->read($offset, $length);
@@ -68,7 +61,7 @@ final class ResponseSealer
         $envelope = new ResponseEnvelope($request->rid(), $request->method(), $request->path(), $minute, 200, 'null', $descriptor);
         $payload = SecretBox::seal($envelope->toJson(), $key);
         $fileKey = Kdf::fileKey($key, $prefix);
-        $body = implode('', FileBlocks::seal($fileKey, $prefix, $data, $firstBlock, $segment === $segments - 1));
+        $body = implode('', FileBlocks::seal($fileKey, $prefix, $data, $firstBlock, $bounds->final));
         sodium_memzero($fileKey);
         sodium_memzero($key);
 

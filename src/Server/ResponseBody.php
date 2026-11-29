@@ -11,10 +11,22 @@ use Sealcomms\Encoding\Json;
  */
 final class ResponseBody
 {
-    public static function isJson(string $contentType, string $body): bool
+    /**
+     * application/json or any +json media type.
+     */
+    public static function isJsonType(string $contentType): bool
     {
         $type = strtolower(trim(explode(';', $contentType)[0]));
-        if ($type !== '' && !str_ends_with($type, '/json') && !str_ends_with($type, '+json')) {
+
+        return $type === 'application/json' || str_ends_with($type, '+json');
+    }
+
+    /**
+     * Valid JSON with a JSON content type, or with no content type at all.
+     */
+    public static function isJson(string $contentType, string $body): bool
+    {
+        if (trim($contentType) !== '' && !self::isJsonType($contentType)) {
             return false;
         }
 
@@ -23,7 +35,7 @@ final class ResponseBody
 
     /**
      * null for an empty body, the host's JSON (whitespace removed, values untouched) for JSON,
-     * a JSON string for any other textual body.
+     * a JSON string for any other body (including a JSON-typed body that is not valid JSON).
      */
     public static function dataJson(string $contentType, string $body): string
     {
