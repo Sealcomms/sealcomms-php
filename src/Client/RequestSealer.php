@@ -46,6 +46,29 @@ final class RequestSealer
     }
 
     /**
+     * Seals a request with a body following the carrier rules of BodyCarrier: form and JSON bodies as data,
+     * explicit non-JSON types as a raw sealed body (the wire is returned), anything else refused.
+     *
+     * @return array{sealed: SealedRequest, wire: string|null}
+     *
+     * @throws \InvalidArgumentException when the body cannot be sent without retyping it
+     */
+    public static function sealBody(string $binding, int $now, string $method, string $path, string $query, ?string $contentType, string $body): array
+    {
+        $decision = BodyCarrier::decide($contentType, $body);
+        if ($decision['carrier'] === BodyCarrier::REFUSE) {
+            throw new \InvalidArgumentException('the body cannot be sealed: invalid JSON or form names, or an untyped non-JSON body');
+        }
+        if ($decision['carrier'] === BodyCarrier::DATA) {
+            return ['sealed' => self::seal($binding, $now, $method, $path, $query, $decision['data']), 'wire' => null];
+        }
+        $prefix = random_bytes(Protocol::PREFIX_BYTES);
+        $sealed = self::seal($binding, $now, $method, $path, $query, null, null, null, new BodyDescriptor($prefix, strlen($body), $decision['type']));
+
+        return ['sealed' => $sealed, 'wire' => self::sealFile($sealed->minuteKey, $prefix, $body)];
+    }
+
+    /**
      * Seals a whole file (index from 0, final) under the minute key of the carrying envelope.
      */
     public static function sealFile(string $minuteKey, string $prefix, string $content): string

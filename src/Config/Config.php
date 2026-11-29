@@ -109,6 +109,10 @@ final class Config
     /** @var list<string> connection identities of the host's cache, session and queue stores */
     public readonly array $hostStoreIdentities;
     public readonly ?string $environment;
+    /** Explicit private directory for incident state; null chooses a per-user default (IncidentStateStores). */
+    public readonly ?string $incidentStateDir;
+    /** Accept the incident state directory without an owner check (only where ext-posix is missing). */
+    public readonly bool $incidentStateTrustOwner;
 
     /** @var list<string> */
     private array $problems = [];
@@ -167,6 +171,9 @@ final class Config
         $this->responseHeaders = $this->parseResponseHeaders($values['response_headers'] ?? self::DEFAULT_RESPONSE_HEADERS);
         $this->bffRoutes = $this->parseBffRoutes($values['bff_routes'] ?? [], $production);
         $this->hostStoreIdentities = self::stringList($values['host_store_identities'] ?? []);
+        $dir = $values['incident_state_dir'] ?? null;
+        $this->incidentStateDir = is_string($dir) && trim($dir) !== '' ? trim($dir) : null;
+        $this->incidentStateTrustOwner = self::explicitlyTrue($values['incident_state_trust_owner'] ?? null);
         $this->handshakePrefixShares = $this->parseShares($values['handshake_prefix_shares'] ?? null);
         if (!$this->excludedRoutes->covers($this->publishedExclusions->patterns)) {
             if ($this->bffClientIds === []) {
@@ -489,7 +496,7 @@ final class Config
     }
 
     /**
-     * SEALCOMMS_HANDSHAKE_PREFIX_SHARES: "v4/32=2,v4/24=10,v6/64=2,v6/56=10,v6/48=25"; omitted prefixes keep the default.
+     * SEALCOMMS_HANDSHAKE_PREFIX_SHARES: "v4/32=2,v4/24=10,v6/64=2,v6/56=10,v6/48=10"; omitted prefixes keep the default.
      *
      * @return array<string, int>
      */

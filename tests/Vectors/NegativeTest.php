@@ -6,6 +6,7 @@ namespace Sealcomms\Tests\Vectors;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Sealcomms\Client\BodyCarrier;
 use Sealcomms\Client\DetailsDecider;
 use Sealcomms\Client\HandshakeVerifier;
 use Sealcomms\Client\PlainRouting;
@@ -32,7 +33,7 @@ final class NegativeTest extends TestCase
 {
     public function testEveryKindIsCovered(): void
     {
-        $known = ['open_request', 'open_response', 'verify_handshake', 'binding', 'details_decision', 'state_change', 'open_blocks', 'segment_bounds', 'manifest_check', 'plain_allowed', 'exclusions_cover'];
+        $known = ['open_request', 'open_response', 'verify_handshake', 'binding', 'details_decision', 'state_change', 'open_blocks', 'segment_bounds', 'manifest_check', 'plain_allowed', 'exclusions_cover', 'body_carrier'];
         foreach (Vectors::load('negative.json')['cases'] as $c) {
             self::assertContains($c['kind'], $known, $c['name']);
         }
@@ -207,6 +208,17 @@ final class NegativeTest extends TestCase
     public function testExclusionsCover(array $c): void
     {
         self::assertSame($c['expect']['covered'], (new RoutePatterns($c['excluded']))->covers($c['published']));
+    }
+
+    public static function bodyCarrier(): iterable
+    {
+        return Vectors::cases('negative.json', 'body_carrier');
+    }
+
+    #[DataProvider('bodyCarrier')]
+    public function testBodyCarrier(array $c): void
+    {
+        self::assertSame($c['expect'], BodyCarrier::decide($c['content_type'], $c['body']));
     }
 
     public static function openBlocks(): iterable

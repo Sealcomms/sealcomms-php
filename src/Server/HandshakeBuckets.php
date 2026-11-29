@@ -11,7 +11,7 @@ use Sealcomms\Net\IpRange;
  */
 final class HandshakeBuckets
 {
-    public const DEFAULT_SHARES = ['v4/32' => 2, 'v4/24' => 10, 'v6/64' => 2, 'v6/56' => 10, 'v6/48' => 25];
+    public const DEFAULT_SHARES = ['v4/32' => 2, 'v4/24' => 10, 'v6/64' => 2, 'v6/56' => 10, 'v6/48' => 10];
 
     /**
      * Bucket keys of a client address, "v4/<bits>:<masked>" or "v6/<bits>:<masked RFC 5952>"; [] when not an IP.
