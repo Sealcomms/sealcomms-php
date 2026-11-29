@@ -10,6 +10,7 @@ use Sealcomms\Error\SealcommsException;
 use Sealcomms\Protocol;
 use Sealcomms\Route\BffRouteAllowlist;
 use Sealcomms\Route\PathNormalizer;
+use Sealcomms\Route\RoutePattern;
 use Sealcomms\Route\QueryNormalizer;
 
 /**
@@ -25,7 +26,7 @@ final class RouteBinding
      *
      * @return string|null the verified BFF client id, or null for a direct request
      *
-     * @throws SealcommsException route_signature_required | route_signature | route_not_allowed | client_mismatch | route_mismatch
+     * @throws SealcommsException route_too_long | route_signature_required | route_signature | route_not_allowed | client_mismatch | invalid_query | route_mismatch
      */
     public static function check(
         OpenedPayload $opened,
@@ -40,6 +41,10 @@ final class RouteBinding
         $method = $request->method;
         $path = PathNormalizer::normalize($request->path);
         $route = $request->header(Protocol::HEADER_ROUTE);
+        if (!RoutePattern::withinLimits($path, true)
+            || ($route !== null && !RoutePattern::withinLimits(PathNormalizer::normalize(explode(' ', $route, 2)[1] ?? ''), true))) {
+            throw SealcommsException::of(ErrorCode::RouteTooLong);
+        }
         if ($requireRouteSignature && $route === null) {
             throw SealcommsException::of(ErrorCode::RouteSignatureRequired);
         }
@@ -68,6 +73,9 @@ final class RouteBinding
         }
         if ($sessionRequest && $client !== $sessionBffClient) {
             throw SealcommsException::of(ErrorCode::ClientMismatch);
+        }
+        if (!QueryNormalizer::namesValid($request->query)) {
+            throw SealcommsException::of(ErrorCode::InvalidQuery);
         }
         if (strtoupper($opened->method()) !== strtoupper($method)
             || PathNormalizer::normalize($opened->path()) !== $path

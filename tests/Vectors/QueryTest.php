@@ -21,6 +21,10 @@ final class QueryTest extends TestCase
         foreach ($v['paths'] as $c) {
             self::assertSame($c['normalized'], PathNormalizer::normalize($c['path']), $c['path']);
         }
+        self::assertNotEmpty($v['names']);
+        foreach ($v['names'] as $c) {
+            self::assertSame($c['valid'], QueryNormalizer::namesValid($c['query']), $c['query']);
+        }
         foreach ($v['equal'] as $c) {
             self::assertSame($c['equal'], QueryNormalizer::equals($c['a'], $c['b']), $c['a'] . ' vs ' . $c['b']);
         }

@@ -6,11 +6,14 @@ namespace Sealcomms\Encoding;
 
 /**
  * Strict receive rules of SPEC 6.11: valid UTF-8, exactly one JSON value, no duplicate key anywhere,
- * no lone surrogate escape. Transport integers are checked with isTransportInt().
+ * no lone surrogate escape, at most 500 levels of nesting. Transport integers are checked with isTransportInt().
  */
 final class StrictJson
 {
     public const MAX_SAFE_INT = 9007199254740991;
+
+    /** Maximum nesting of objects and arrays; the top-level value counts as 1 (SPEC 6.11). */
+    public const MAX_DEPTH = 500;
 
     /**
      * @return array{0: bool, 1: mixed} [valid, decoded value with associative arrays]
@@ -22,12 +25,12 @@ final class StrictJson
         }
         try {
             // json_decode already rejects trailing data and unpaired surrogate escapes.
-            $value = json_decode($text, true, 512, JSON_THROW_ON_ERROR | JSON_BIGINT_AS_STRING);
+            $value = json_decode($text, true, 1024, JSON_THROW_ON_ERROR | JSON_BIGINT_AS_STRING);
         } catch (\JsonException) {
             return [false, null];
         }
         $i = 0;
-        if (!self::scan($text, $i, 0)) {
+        if (!self::scan($text, $i, 1)) {
             return [false, null];
         }
 
@@ -59,11 +62,11 @@ final class StrictJson
      */
     private static function scan(string $t, int &$i, int $depth): bool
     {
-        if ($depth > 512) {
-            return false;
-        }
         self::ws($t, $i);
         $c = $t[$i] ?? '';
+        if (($c === '{' || $c === '[') && $depth > self::MAX_DEPTH) {
+            return false;
+        }
         if ($c === '{') {
             $i++;
             $keys = [];

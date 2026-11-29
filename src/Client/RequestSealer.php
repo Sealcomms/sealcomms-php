@@ -11,6 +11,7 @@ use Sealcomms\Envelope\BodyDescriptor;
 use Sealcomms\Envelope\RequestEnvelope;
 use Sealcomms\Protocol;
 use Sealcomms\Route\PathNormalizer;
+use Sealcomms\Route\QueryNormalizer;
 use Sealcomms\Time\TimeFormat;
 
 /**
@@ -33,6 +34,9 @@ final class RequestSealer
         ?BodyDescriptor $body = null,
         ?string $nonce = null,
     ): SealedRequest {
+        if (!QueryNormalizer::namesValid($query)) {
+            throw new \InvalidArgumentException('query names outside the grammar of SPEC 7.3 cannot be sealed');
+        }
         $minute = TimeFormat::minute($now);
         $key = Kdf::minuteKey($binding, $minute, Kdf::REQUEST);
         $envelope = RequestEnvelope::withData(strtoupper($method), PathNormalizer::normalize($path), $query, $minute, $data, $segment, $files, $body);

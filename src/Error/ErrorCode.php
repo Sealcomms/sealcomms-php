@@ -19,6 +19,8 @@ enum ErrorCode: string
     case RouteSignature = 'route_signature';
     case RouteSignatureRequired = 'route_signature_required';
     case RouteNotAllowed = 'route_not_allowed';
+    case RouteTooLong = 'route_too_long';
+    case InvalidQuery = 'invalid_query';
     case ClientMismatch = 'client_mismatch';
     case UnsupportedMethod = 'unsupported_method';
     /** Not in SPEC 11.1 (see SPEC-FEEDBACK): an upload over the PHP or web server size limits. */
@@ -44,6 +46,7 @@ enum ErrorCode: string
         return match ($this) {
             self::RouteSignatureRequired, self::RouteNotAllowed, self::ClientMismatch => 403,
             self::UnsupportedMethod => 405,
+            self::RouteTooLong => 414,
             self::PayloadTooLarge => 413,
             self::Replayed => 409,
             self::ReplayStoreUnavailable, self::Misconfigured => 503,
@@ -61,7 +64,7 @@ enum ErrorCode: string
             self::PlainBody, self::MissingProof, self::HandshakeRequired => IncidentType::PlainRequest,
             self::InvalidPayload => IncidentType::DecryptFailed,
             self::WindowExpired => IncidentType::WindowExpired,
-            self::RouteMismatch => IncidentType::RouteMismatch,
+            self::RouteMismatch, self::RouteTooLong, self::InvalidQuery => IncidentType::RouteMismatch,
             self::RouteSignature => IncidentType::RouteSignatureInvalid,
             self::RouteSignatureRequired => IncidentType::RouteSignatureMissing,
             self::RouteNotAllowed => IncidentType::RouteNotAllowed,

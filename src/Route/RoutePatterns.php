@@ -64,6 +64,45 @@ final class RoutePatterns
         return true;
     }
 
+    /**
+     * Coverage check of SPEC 4.5: every pattern of $published is one of these path patterns, or a literal path
+     * matched by one of them.
+     *
+     * @param list<string> $published
+     */
+    public function covers(array $published): bool
+    {
+        $paths = array_values(array_filter($this->compiled, static fn (RoutePattern $p): bool => $p->isPath));
+        foreach ($published as $pattern) {
+            $pattern = trim($pattern);
+            $covered = false;
+            foreach ($paths as $own) {
+                if ($own->source === $pattern) {
+                    $covered = true;
+                    break;
+                }
+            }
+            if (!$covered) {
+                try {
+                    $literal = RoutePattern::compile($pattern)->isLiteral();
+                } catch (InvalidRoutePatternException) {
+                    $literal = false;
+                }
+                foreach ($literal ? $paths : [] as $own) {
+                    if ($own->matchesPath($pattern)) {
+                        $covered = true;
+                        break;
+                    }
+                }
+            }
+            if (!$covered) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     public function isEmpty(): bool
     {
         return $this->compiled === [];
