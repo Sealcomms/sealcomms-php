@@ -2,7 +2,7 @@
 
 Framework-agnostic PHP core of **Sealcomms** (`sealcomms-v1`): end-to-end sealed transport between a browser, an optional BFF and a PHP API, built on libsodium (X25519, XSalsa20-Poly1305, Ed25519, BLAKE2b).
 
-The protocol is defined in [`sealcomms-spec`](../sealcomms-spec) (`SPEC.md`, draft 1.4.0). This package implements the server side (configuration, handshake, details statement, request opening, replay protection, response sealing, files, incidents), a PSR-15 middleware, a BFF route signer and the client-side checks for PHP clients. It has no framework, storage or notification code: everything host-specific goes through small interfaces.
+The protocol is defined in [`sealcomms-spec`](../sealcomms-spec) (`SPEC.md`, draft 1.4.1). This package implements the server side (configuration, handshake, details statement, request opening, replay protection, response sealing, files, incidents), a PSR-15 middleware, a BFF route signer and the client-side checks for PHP clients. It has no framework, storage or notification code: everything host-specific goes through small interfaces.
 
 - PHP >= 8.2 with `ext-sodium`
 - Runtime dependencies: PSR interfaces only (`psr/http-message`, `psr/http-server-middleware`, `psr/http-factory`, `psr/event-dispatcher`, `psr/clock`, `psr/log`)
@@ -32,7 +32,7 @@ composer require santosalan/sealcomms-php
 | `SEALCOMMS_HANDSHAKE_TTL` | `120` | Integer 30..300. |
 | `SEALCOMMS_HANDSHAKE_PER_MINUTE` | `5` | Integer >= 1, per client rate key (IPv4 address, or IPv6 /64). |
 | `SEALCOMMS_HANDSHAKE_MAX_OUTSTANDING` | `10000` | Integer >= 100; global cap on handshakes issued and not consumed. |
-| `SEALCOMMS_HANDSHAKE_PREFIX_SHARES` | `v4/32=2,v4/24=10,v6/64=2,v6/56=10,v6/48=25` | Percent of the cap one address prefix may hold, integers 1..100; omitted prefixes keep their default. |
+| `SEALCOMMS_HANDSHAKE_PREFIX_SHARES` | `v4/32=2,v4/24=10,v6/64=2,v6/56=10,v6/48=10` | Percent of the cap one address prefix may hold, integers 1..100; omitted prefixes keep their default. |
 | `SEALCOMMS_REPLAY_TTL` | `240` | Integer >= 240. |
 | `SEALCOMMS_SEGMENT_MIB` | `4` | Integer 1..16. |
 | `SEALCOMMS_PARALLEL_SEGMENTS` | `2` | Integer 1..8. |
@@ -55,6 +55,8 @@ Non-environment options (third argument of `fromEnv`, or keys of `fromArray`):
 | `published_exclusions` | `[]` | Browser-facing path patterns clients may send in plain; signed in the details statement. |
 | `response_headers` | `location`, `content-disposition`, `content-language`, `retry-after`, `x-total-count` | Host headers moved into the sealed envelope (`set-cookie` and hop-by-hop headers are refused). |
 | `bff_routes` | `{}` | Per BFF client, a list of `{"browser": "<M> <path pattern>", "api": "<M> <path pattern>"}`; `{name}` placeholders must capture the same segment on both sides. Required for every client in production; outside production a client without an entry may use every route (warning). |
+| `incident_state_dir` | — | Private directory (mode 0700, owned by the process user) for incident state; startup fails when it is not private. Without it, the first private per-user location that works is used (`$XDG_RUNTIME_DIR/sealcomms`, `$HOME/.cache/sealcomms`, `<temp>/sealcomms-<uid>`); a location another user pre-created is skipped, and if none works the state stays in memory with a warning. Set it explicitly in production. |
+| `incident_state_trust_owner` | `false` | Skip the owner check where ext-posix is missing; without it, such a directory is refused. |
 | `host_store_identities` | `[]` | Connection identities of the host's cache, session and queue stores, for the dedication check. |
 | `handshake_server_time` | `true` | Add `server_time` to a 2xx JSON-object response of a handshake route that lacks it. The middleware option of the same name overrides it. |
 
@@ -107,7 +109,7 @@ $middleware = new SealcommsMiddleware($server, $factory, $factory, $factory, [
 ]);
 ```
 
-Put the middleware in front of the application routes. It:
+Mount the middleware on the API prefix (all requests under it, recommended), never only on the protected routes: the path limits and the `414 route_too_long` guard run before routing and exclusions, so they protect only the requests that reach the middleware. It:
 
 - answers `GET details`, `POST handshake` and `POST client-incidents` itself (`serve_endpoints`, default on) and serves the sealed `incidents` endpoint;
 - passes excluded routes, and everything while disabled, through untouched;
@@ -188,6 +190,8 @@ foreach (BffSigner::forwardedFrom($browserRequest, new Sealcomms\Net\TrustedProx
     $apiRequest = $apiRequest->withHeader($name, $value);
 }
 ```
+
+For request bodies, `RequestSealer::sealBody()` follows the carrier rules of SPEC 8.5: form-encoded and JSON bodies become `data`, an untyped body must be strict JSON, only explicit non-JSON, non-form types (`text/plain`, `text/csv`, `application/octet-stream`, ...) go as raw sealed bodies, and anything else is refused (`Client\BodyCarrier`).
 
 `sign()` takes the nonce from `x-sealcomms-proof`, the JSON body `request` or `x-sealcomms-nonce` (multipart), overwrites any incoming route headers, and adds none when the request carries no sealed payload. A carrier that is present but undecodable (bad base64, under 40 bytes, a nonce header that is not 24 bytes, multipart without `x-sealcomms-nonce`) throws `InvalidCarrierException`. Bodies, proof headers and response headers are forwarded untouched.
 

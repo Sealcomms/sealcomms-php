@@ -61,3 +61,13 @@ Also changed in 1.2.0 and implemented:
 3. **Coverage check (4.5, decision 65).** Implemented as in the reference verifier. A published pattern is covered when it is one of the server's path patterns, or a literal path matched by one of them. Name patterns are ignored.
 4. **Route names over the limits.** The middleware refuses a resolved route name longer than 256 bytes or 64 segments with `414 route_too_long`, as it does for paths.
 5. **phpredis prefix and N3.** Against Redis 7 with phpredis 6.3.0, `OPT_PREFIX` *is* applied to the declared `EVAL` keys (`EVAL "return KEYS[1]"` with key `k` returns `<prefix>k`). Prefixing them again in code, as the review suggested, made `take` miss the key written by `SET`; the real-server test caught this. The store therefore relies on the client for its own prefix (predis behaves the same) and applies only its own `$prefix` in code. Suggest correcting N3 in the spec notes: the risk is a double prefix, not a missing one. Separately, a phpredis serializer (`OPT_SERIALIZER`) changes values written by `SET` but not script results, so the store unpacks values read by scripts.
+
+## Implementing 1.4.1 (and third-review R4)
+
+1. **Default incident state directory.** A predictable shared temporary path lets another local user pre-create it, and a store that refuses foreign directories would then block startup. The resolution implemented:
+   - An explicit `incident_state_dir` must be private, otherwise startup fails.
+   - Without it, the per-user candidates are tried in order: `$XDG_RUNTIME_DIR`, then `$HOME/.cache`, then `<temp>/sealcomms-<uid>`. A candidate that is not private (pre-created by someone else) is skipped, never used.
+   - If no candidate works, the state stays in memory and a warning is logged.
+   - Startup is never blocked by a foreign directory. Suggest that the spec recommend an explicit directory in production.
+2. **Claim race in the file state store (R4).** Claims and releases now hold an exclusive `flock()` on a per-key lock file. The check of an expired key and its rewrite (temporary file plus `rename()`) cannot interleave, and a test with 10 processes shows exactly one winner.
+3. **ext-posix missing.** The owner cannot be verified, so the store refuses the directory unless `incident_state_trust_owner` is set.
