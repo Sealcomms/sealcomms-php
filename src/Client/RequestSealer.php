@@ -1,0 +1,51 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Sealcomms\Client;
+
+use Sealcomms\Crypto\FileBlocks;
+use Sealcomms\Crypto\Kdf;
+use Sealcomms\Crypto\SecretBox;
+use Sealcomms\Envelope\BodyDescriptor;
+use Sealcomms\Envelope\RequestEnvelope;
+use Sealcomms\Protocol;
+use Sealcomms\Route\PathNormalizer;
+use Sealcomms\Time\TimeFormat;
+
+/**
+ * Seals requests as a client does (SPEC 6.8, 9.3). Used by PHP clients and by tests.
+ */
+final class RequestSealer
+{
+    /**
+     * @param array<string, \Sealcomms\Envelope\FileManifestEntry>|null $files
+     */
+    public static function seal(
+        string $binding,
+        int $now,
+        string $method,
+        string $path,
+        string $query = '',
+        mixed $data = null,
+        ?int $segment = null,
+        ?array $files = null,
+        ?BodyDescriptor $body = null,
+        ?string $nonce = null,
+    ): SealedRequest {
+        $minute = TimeFormat::minute($now);
+        $key = Kdf::minuteKey($binding, $minute);
+        $envelope = RequestEnvelope::withData(strtoupper($method), PathNormalizer::normalize($path), $query, $minute, $data, $segment, $files, $body);
+        $nonce ??= random_bytes(Protocol::NONCE_BYTES);
+
+        return new SealedRequest(SecretBox::seal($envelope->toJson(), $key, $nonce), $nonce, $minute, $key, $envelope);
+    }
+
+    /**
+     * Seals a whole file (index from 0, final) under the minute key of the carrying envelope.
+     */
+    public static function sealFile(string $minuteKey, string $prefix, string $content): string
+    {
+        return implode('', FileBlocks::seal(Kdf::fileKey($minuteKey, $prefix), $prefix, $content, 0, true));
+    }
+}
