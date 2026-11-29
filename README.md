@@ -1,0 +1,199 @@
+# sealcomms-php
+
+Framework-agnostic PHP core of **Sealcomms** (`sealcomms-v1`): end-to-end sealed transport between a browser, an optional BFF and a PHP API, built on libsodium (X25519, XSalsa20-Poly1305, Ed25519, BLAKE2b).
+
+The protocol is defined in [`sealcomms-spec`](../sealcomms-spec) (`SPEC.md`). This package implements the server side (configuration, handshake, details statement, request opening, replay protection, response sealing, files, incidents), a PSR-15 middleware, a BFF route signer and the client-side checks for PHP clients. It has no framework, storage or notification code: everything host-specific goes through small interfaces.
+
+- PHP >= 8.2 with `ext-sodium`
+- Runtime dependencies: PSR interfaces only (`psr/http-message`, `psr/http-server-middleware`, `psr/http-factory`, `psr/event-dispatcher`, `psr/clock`, `psr/log`)
+- Optional: `predis/predis` or `ext-redis` for the shared Redis nonce store
+
+## Install
+
+```bash
+composer require santosalan/sealcomms-php
+```
+
+## Configuration
+
+`Config::fromEnv($env, $isProduction, $options)` reads the reference variables; `Config::fromArray($values, $isProduction)` takes the same settings as snake_case keys (`transport_key`, `signing_key`, `bff_clients` as a map `id => secret`, `handshake_ttl`, ...). Invalid values never fall back silently: they are listed by `$config->problems($store)` and make the state `misconfigured`.
+
+| Variable | Default | Validation |
+| --- | --- | --- |
+| `SEALCOMMS_ENABLED` | absent = ON | Only an explicit `false`/`0`/`off`/`no` disables, and only outside production. In production a false value is ignored and raises `production_disable_attempt` once per process. |
+| `SEALCOMMS_TRANSPORT_KEY` | required | Standard base64 of a 32-byte X25519 secret key. |
+| `SEALCOMMS_SIGNING_KEY` | required in production | Standard base64 of a 64-byte Ed25519 secret (`seed \|\| public`), checked for consistency. |
+| `SEALCOMMS_SIGNING_NEXT_KEY` | empty | Same format; published, never signs. |
+| `SEALCOMMS_SIGNING_PREVIOUS_PUBLIC_KEY` | empty | Base64 of a 32-byte Ed25519 public key; published during a rotation. Current, next and previous must differ. |
+| `SEALCOMMS_BFF_CLIENTS` | empty | Comma-separated ids matching `^[a-z0-9][a-z0-9_-]{0,31}$`. |
+| `SEALCOMMS_BFF_SECRET_<ID>` | — | One per id (`<ID>` upper-cased, `-` -> `_`), at least 32 bytes, pairwise distinct. |
+| `SEALCOMMS_NONCE_STORE` | `redis` | Name of the store; the host resolves it to a `NonceStore`. |
+| `SEALCOMMS_REQUIRE_SHARED_STORE` | `true` | Only an explicit false outside production allows a non-shared store. |
+| `SEALCOMMS_HANDSHAKE_TTL` | `120` | Integer 30..300. |
+| `SEALCOMMS_HANDSHAKE_PER_MINUTE` | `5` | Integer >= 1, per client IP. |
+| `SEALCOMMS_REPLAY_TTL` | `180` | Integer >= 180. |
+| `SEALCOMMS_SEGMENT_MIB` | `4` | Integer 1..16. |
+| `SEALCOMMS_PARALLEL_SEGMENTS` | `2` | Integer 1..8. |
+| `SEALCOMMS_PRELOGIN_REPORTS_PER_MINUTE` | `5` | Integer >= 1, per client IP. |
+| `SEALCOMMS_SESSION_REPORTS_PER_MINUTE` | `6` | Integer >= 1, per session. |
+| `SEALCOMMS_TRUSTED_PROXIES` | empty | Comma-separated IPs/CIDRs allowed to set `x-forwarded-*`. Empty trusts nobody (warning). |
+| `SEALCOMMS_REQUIRE_ROUTE_SIGNATURE` | `false` | `true`/`1`/`on`/`yes` refuses direct API access with `403 route_signature_required`. Needs at least one BFF client. |
+| `SEALCOMMS_SKEW_PROBE_MINUTES` | `10` | Integer 0..60; 0 and 1 disable the clock-skew probe. |
+
+Non-environment options (third argument of `fromEnv`, or keys of `fromArray`):
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `endpoints` | `details`, `handshake`, `client_incidents`, `incidents` under `/sealcomms/` | Endpoint paths, relative to `mount_path`. |
+| `mount_path` | `''` | Prefix removed from request paths before matching endpoints and route patterns (e.g. `/api`). |
+| `handshake_routes` | `[]` | Routes that consume a handshake (login, password reset, ...). |
+| `excluded_routes` | `[]` | Routes outside the mechanism; must equal the client's list. |
+| `password_fields` | `password`, `password_confirmation`, `current_password`, `new_password` | Never altered by input normalization. |
+
+Route patterns use `*` as wildcard. A pattern starting with `/` is a path glob; any other pattern matches a route name (through the middleware's `route_name_resolver`) or the path without its leading `/`.
+
+State: `$config->state($store)` is `secure`, `plain` (disabled) or `misconfigured`.
+
+## Keys and check
+
+```php
+use Sealcomms\Keys\KeyGenerator;
+use Sealcomms\Health\HealthCheck;
+
+$transport = KeyGenerator::transportKey(); // ['secret', 'public_key', 'key_id', 'env']
+$signing   = KeyGenerator::signingKey();   // print 'public_key': it is what clients pin
+$bff       = KeyGenerator::bffSecret();    // base64url of 32 random bytes
+
+$report = (new HealthCheck($config, $store))->run();
+echo $report->render();      // key ids, BFF ids, store, parameters, problems, warnings, state
+exit($report->exitCode());   // non-zero when misconfigured
+```
+
+Generators return values for printing only; nothing is stored and secrets never appear in reports.
+
+## PSR-15 middleware
+
+```php
+use Nyholm\Psr7\Factory\Psr17Factory;
+use Sealcomms\Config\Config;
+use Sealcomms\Http\Attributes;
+use Sealcomms\Http\SealcommsMiddleware;
+use Sealcomms\Incident\ListenerDispatcher;
+use Sealcomms\Server\SealcommsServer;
+use Sealcomms\Store\RedisNonceStore;
+
+$config = Config::fromEnv(getenv(), $isProduction, [
+    'handshake_routes' => ['/api/v1/auth/login', '/api/v1/auth/password-reset'],
+    'excluded_routes'  => ['/api/v1/webhooks/*'],
+]);
+$store  = new RedisNonceStore(new Predis\Client($redisUrl), 'app:');
+$server = new SealcommsServer(
+    $config,
+    $store,
+    $sessions,                              // your Sealcomms\Session\SessionBinding
+    new ListenerDispatcher($incidentListener), // or any PSR-14 dispatcher
+);
+$factory    = new Psr17Factory();
+$middleware = new SealcommsMiddleware($server, $factory, $factory, $factory, [
+    'route_name_resolver' => fn ($request) => $request->getAttribute('route_name'),
+]);
+```
+
+Put the middleware in front of the application routes. It:
+
+- answers `GET details`, `POST handshake` and `POST client-incidents` itself (`serve_endpoints`, default on) and serves the sealed `incidents` endpoint;
+- passes excluded routes, and everything while disabled, through untouched;
+- on protected routes resolves the binding (handshake or session), selects the carrier, opens the payload within the ±1 minute window, checks the route and the BFF signature, registers the nonce, decrypts uploads into temporary files, replaces and re-normalizes the input, runs the host action, and seals the response (JSON or download segment);
+- rejects with the clear error body of SPEC 5.6 before the host action runs, emits the incident, and deletes temporary files on every exit path.
+
+The host action sees the decrypted input as parsed body (and uploaded files for multipart). Request attributes: `Attributes::OPENED` (`OpenedRequest`), `Attributes::SESSION_ID`, `Attributes::HANDSHAKE_ROUTE`, `Attributes::VIA_BFF`, and on handshake routes `Attributes::BINDING`.
+
+### Session binding
+
+```php
+use Psr\Http\Message\ServerRequestInterface;
+use Sealcomms\Session\ResolvedSession;
+use Sealcomms\Session\SessionBinding;
+
+final class TokenBinding implements SessionBinding
+{
+    public function resolve(ServerRequestInterface $request): ?ResolvedSession
+    {
+        $token = $this->tokens->fromRequest($request);          // null when expired or revoked
+        $binding = $token ? $this->decrypt($token->sealcomms_binding) : null; // null when undecryptable
+
+        return $binding === null ? null : new ResolvedSession((string) $token->id, $binding, (string) $token->user_id);
+    }
+
+    public function attach(string $sessionId, string $binding): void { /* store encrypted with the session */ }
+
+    public function detach(string $sessionId): void { /* delete with the session */ }
+}
+
+// In the login action (a handshake route):
+$sessions->attach($newTokenId, $request->getAttribute(Attributes::BINDING));
+```
+
+### Other host hooks
+
+| Hook | Interface | Default |
+| --- | --- | --- |
+| Nonce store | `Store\NonceStore` | `RedisNonceStore` (shared), `InMemoryNonceStore` (tests) |
+| Rate limits (handshake, reports) | `RateLimit\RateLimiter` | `NonceStoreRateLimiter` on the nonce store |
+| Input normalization | `Server\InputNormalizer` | `DefaultInputNormalizer` (trim, empty -> null); `NullInputNormalizer` |
+| Download introspection | `Server\FileResponseInspector` / `DownloadSource` | attachment or non-JSON 2xx body; ETag header or SHA-256 of the content |
+| Incidents | PSR-14 `EventDispatcherInterface` | `Incident\ListenerDispatcher` for `IncidentListener` instances |
+| Clock | PSR-20 `ClockInterface` | `SystemClock` |
+
+Incidents are `Incident\IncidentEvent` objects (`type`, `severity`, `state` raise/clear for state incidents, `verified`, `code`, `http_status`, `context`). Listener exceptions are swallowed and logged without context.
+
+The building blocks are public for adapters that do not use PSR-7 end to end: `DetailsService`, `HandshakeService`, `PayloadOpener`, `RouteBinding`, `ReplayGuard`, `ResponseSealer`, `UploadDecryptor`, `ClientIncidentService`, `ErrorResponder`.
+
+## BFF signer
+
+```php
+use Sealcomms\Bff\BffSigner;
+
+$signer = BffSigner::fromEnv(getenv()); // SEALCOMMS_BFF_CLIENT_ID, SEALCOMMS_BFF_SECRET
+if (!$signer->isConfigured()) {
+    // answer 503 misconfigured: never forward sealed requests without a valid secret
+}
+
+// $browserRequest: the incoming request; $apiRequest: the request the BFF sends to the API.
+$apiRequest = $signer->sign($apiRequest, $browserRequest, $browserRequest->getMethod(), $browserRequest->getUri()->getPath());
+foreach (BffSigner::forwardedHeaders($publicHost, $scheme, $clientIp) as $name => $value) {
+    $apiRequest = $apiRequest->withHeader($name, $value);
+}
+```
+
+`sign()` takes the nonce from `x-sealcomms-proof`, the JSON body `request` or `x-sealcomms-nonce` (multipart), overwrites any incoming route headers, and adds none when the request carries no sealed payload. Bodies, proof headers and response headers are forwarded untouched.
+
+## PHP clients
+
+`Client\DetailsDecider`, `Client\HandshakeVerifier`, `Client\RequestSealer`, `Client\ResponseOpener` and `Client\SessionSnapshot` implement the client checks of SPEC 8 for server-to-server callers and tests. Pinned keys come from build-time configuration (8.10).
+
+## Security notes
+
+- TLS remains mandatory; Sealcomms complements it.
+- Nothing in this package logs keys, tokens, nonces, payloads, decrypted content, handshake ids or proof headers; incident contexts are filtered to the fields of SPEC 12.1 and paths lose their query. Do not add secrets in listeners.
+- Use a shared Redis nonce store in production with persistence and `maxmemory-policy noeviction`; any store error fails closed (`503 replay_store_unavailable`).
+- Handshake secrets are single use (atomic take) and stored encrypted with a key derived from the transport key.
+- The reverse proxy must strip `x-sealcomms-client`, `x-sealcomms-route` and `x-sealcomms-route-signature` from browser requests, set the forwarding headers, and list the BFF in `SEALCOMMS_TRUSTED_PROXIES`.
+- Set `SEALCOMMS_REQUIRE_ROUTE_SIGNATURE=true` when browsers reach the API only through BFFs.
+- Responses served directly by the web server (`x-accel-redirect`, `x-sendfile`) are refused with `500 unsupported_response`.
+- Store session bindings encrypted at rest; treat an undecryptable binding as absent.
+
+Spec ambiguities and the readings chosen here are listed in [SPEC-FEEDBACK.md](SPEC-FEEDBACK.md).
+
+## Tests
+
+```bash
+composer install
+composer test
+```
+
+The suite loads every file of `sealcomms-spec/vectors` (through the `path` repository `../sealcomms-spec`, or `SEALCOMMS_VECTORS_DIR`) and adds behavioural tests of the server pipeline.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
