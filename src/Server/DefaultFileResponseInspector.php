@@ -8,7 +8,8 @@ use Psr\Http\Message\ResponseInterface;
 
 /**
  * A 2xx response is a download when it is an attachment or its non-empty body has a non-JSON content type;
- * a JSON-typed response is never a download (SPEC 7.5).
+ * a JSON-typed response is never a download (SPEC 7.5). Size, name and etag come from metadata (stream size,
+ * content-disposition, ETag header or file path and modification time); the body is not read to compute them.
  */
 final class DefaultFileResponseInspector implements FileResponseInspector
 {
@@ -28,8 +29,13 @@ final class DefaultFileResponseInspector implements FileResponseInspector
             if ($body->getSize() === 0) {
                 return null;
             }
-            $text = self::contents($response);
-            if ($text === '' || ResponseBody::isJson($response->getHeaderLine('content-type'), $text)) {
+            // Only a response without a content type is read here, to tell JSON from other content.
+            if (trim($response->getHeaderLine('content-type')) === '') {
+                $text = self::contents($response);
+                if ($text === '' || ResponseBody::isJson('', $text)) {
+                    return null;
+                }
+            } elseif ($body->getSize() === null && self::isEmpty($response)) {
                 return null;
             }
         }
@@ -80,6 +86,19 @@ final class DefaultFileResponseInspector implements FileResponseInspector
         $header = trim($header, '"');
 
         return $header !== '' ? $header : null;
+    }
+
+    private static function isEmpty(ResponseInterface $response): bool
+    {
+        $body = $response->getBody();
+        if (!$body->isSeekable()) {
+            return $body->eof();
+        }
+        $body->rewind();
+        $byte = $body->read(1);
+        $body->rewind();
+
+        return $byte === '';
     }
 
     private static function contents(ResponseInterface $response): string

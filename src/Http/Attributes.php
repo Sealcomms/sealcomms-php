@@ -21,6 +21,9 @@ final class Attributes
     /** Session id resolved through SessionBinding, on session routes. */
     public const SESSION_ID = 'sealcomms.session_id';
 
+    /** Verified BFF client id of the request, or null for a direct request; pass it to SessionBinding::attach(). */
+    public const BFF_CLIENT = 'sealcomms.bff_client';
+
     /** true when the request came through a verified BFF. */
     public const VIA_BFF = 'sealcomms.via_bff';
 

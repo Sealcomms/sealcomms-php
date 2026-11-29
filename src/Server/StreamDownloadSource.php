@@ -20,7 +20,7 @@ final class StreamDownloadSource implements DownloadSource
     public function __construct(StreamInterface $stream, private readonly ?string $name, private readonly string $type, ?string $etag = null)
     {
         $this->stream = $stream;
-        $this->etag = $etag;
+        $this->etag = $etag !== null ? self::validEtag($etag) : null;
         if ($stream->isSeekable() && $stream->getSize() !== null) {
             $this->size = $stream->getSize();
         } else {
@@ -43,8 +43,20 @@ final class StreamDownloadSource implements DownloadSource
         return $this->type;
     }
 
+    /**
+     * Stable tag without reading the content when the stream is a local file (path, size and modification time);
+     * other streams (generated content already in memory) fall back to a digest of the content.
+     */
     public function etag(): string
     {
+        if ($this->etag === null && $this->stream !== null) {
+            $uri = $this->stream->getMetadata('uri');
+            $wrapper = $this->stream->getMetadata('wrapper_type');
+            if (is_string($uri) && ($wrapper === 'plainfile' || $wrapper === null) && is_file($uri)) {
+                clearstatcache(true, $uri);
+                $this->etag = substr(hash('sha256', (realpath($uri) ?: $uri) . "\n" . filesize($uri) . "\n" . filemtime($uri)), 0, 32);
+            }
+        }
         if ($this->etag === null) {
             $context = hash_init('sha256');
             $offset = 0;
@@ -92,6 +104,14 @@ final class StreamDownloadSource implements DownloadSource
         }
 
         return $out;
+    }
+
+    /**
+     * An etag is 1..128 printable ASCII characters (SPEC 9.5); any other tag is replaced by its digest.
+     */
+    public static function validEtag(string $etag): string
+    {
+        return preg_match('/^[\x21-\x7e]{1,128}$/', $etag) === 1 ? $etag : substr(hash('sha256', $etag), 0, 32);
     }
 
     private function bufferAll(): void

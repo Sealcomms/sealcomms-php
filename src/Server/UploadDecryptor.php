@@ -62,9 +62,7 @@ final class UploadDecryptor
         $tree = [];
         foreach ($entries as $part => $entry) {
             $file = $parts[$part];
-            if ($file->getError() !== UPLOAD_ERR_OK) {
-                throw SealcommsException::of(ErrorCode::FileInvalid, 'upload error');
-            }
+            self::checkUploadError($file->getError());
             $path = $this->openStream($file->getStream(), $minuteKey, $entry->prefix, $entry->size, $temp);
             $uploaded = $this->uploads->createUploadedFile(
                 $this->streams->createStreamFromFile($path, 'r'),
@@ -131,6 +129,51 @@ final class UploadDecryptor
         }
 
         return $path;
+    }
+
+    /**
+     * PHP refused the part before Sealcomms saw it: a size limit is payload_too_large, any other receive error
+     * upload_failed. Neither is a sign of tampering, so neither raises an incident.
+     *
+     * @throws SealcommsException payload_too_large | upload_failed
+     */
+    public static function checkUploadError(int $error): void
+    {
+        if ($error === UPLOAD_ERR_OK) {
+            return;
+        }
+        if ($error === UPLOAD_ERR_INI_SIZE || $error === UPLOAD_ERR_FORM_SIZE) {
+            throw SealcommsException::of(ErrorCode::PayloadTooLarge, 'upload size limit');
+        }
+        throw SealcommsException::of(ErrorCode::UploadFailed, 'upload error ' . $error);
+    }
+
+    /**
+     * True when the request body was dropped by PHP because it exceeds post_max_size.
+     *
+     * @param array<string, mixed> $serverParams
+     */
+    public static function exceedsPostMaxSize(array $serverParams): bool
+    {
+        $length = $serverParams['CONTENT_LENGTH'] ?? null;
+        $limit = self::iniBytes((string) ini_get('post_max_size'));
+
+        return is_numeric($length) && $limit > 0 && (int) $length > $limit;
+    }
+
+    private static function iniBytes(string $value): int
+    {
+        $value = trim($value);
+        if ($value === '' || !preg_match('/^(\d+)\s*([kmg]?)$/i', $value, $m)) {
+            return 0;
+        }
+
+        return (int) $m[1] * match (strtolower($m[2])) {
+            'g' => 1073741824,
+            'm' => 1048576,
+            'k' => 1024,
+            default => 1,
+        };
     }
 
     /**

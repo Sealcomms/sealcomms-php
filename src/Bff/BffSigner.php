@@ -14,6 +14,7 @@ use Sealcomms\Server\ErrorResponder;
 use Sealcomms\Server\PlainResponse;
 use Sealcomms\Encoding\Base64;
 use Sealcomms\Encoding\Json;
+use Sealcomms\Net\TrustedProxies;
 use Sealcomms\Protocol;
 use Sealcomms\Route\PathNormalizer;
 use Sealcomms\Time\SystemClock;
@@ -198,7 +199,40 @@ final class BffSigner
     }
 
     /**
-     * Forwarding headers of SPEC 10 step 5, as established by the front proxy.
+     * Forwarding headers of SPEC 10 step 5 for the API call, from the incoming browser request.
+     *
+     * Incoming x-forwarded-* are read only when the BFF's own peer is one of $trusted (its front proxies);
+     * otherwise the BFF's own view (host header, socket scheme) is used. The peer address is always appended to
+     * x-forwarded-for, and an untrusted incoming chain is never copied.
+     *
+     * @return array{x-forwarded-host: string, x-forwarded-proto: string, x-forwarded-for: string}
+     */
+    public static function forwardedFrom(ServerRequestInterface $incoming, ?TrustedProxies $trusted = null): array
+    {
+        $peer = TrustedProxies::peer($incoming);
+        $isTrusted = $trusted !== null && $trusted->isTrusted($peer);
+        $scheme = strtolower($incoming->getUri()->getScheme());
+        if ($scheme === '') {
+            $https = $incoming->getServerParams()['HTTPS'] ?? '';
+            $scheme = $https !== '' && strtolower((string) $https) !== 'off' ? 'https' : 'http';
+        }
+        $host = trim($incoming->getHeaderLine('host'));
+        $chain = '';
+        if ($isTrusted) {
+            $forwardedHost = trim(explode(',', $incoming->getHeaderLine('x-forwarded-host'))[0]);
+            $forwardedProto = strtolower(trim(explode(',', $incoming->getHeaderLine('x-forwarded-proto'))[0]));
+            $host = $forwardedHost !== '' ? $forwardedHost : $host;
+            $scheme = $forwardedProto === 'http' || $forwardedProto === 'https' ? $forwardedProto : $scheme;
+            $chain = trim($incoming->getHeaderLine('x-forwarded-for'));
+        }
+        $chain = $peer === null ? $chain : ($chain === '' ? $peer : $chain . ', ' . $peer);
+
+        return ['x-forwarded-host' => strtolower($host), 'x-forwarded-proto' => $scheme, 'x-forwarded-for' => $chain];
+    }
+
+    /**
+     * Forwarding headers from values the caller already established; prefer forwardedFrom(), which never trusts
+     * an incoming chain from an untrusted peer.
      *
      * @return array{x-forwarded-host: string, x-forwarded-proto: string, x-forwarded-for: string}
      */

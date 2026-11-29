@@ -116,6 +116,9 @@ final class SealcommsMiddleware implements MiddlewareInterface
             return $this->error(SealcommsException::of(ErrorCode::Misconfigured), $context);
         }
 
+        if (UploadDecryptor::exceedsPostMaxSize($request->getServerParams())) {
+            return $this->error(SealcommsException::of(ErrorCode::PayloadTooLarge, 'post_max_size'), $context);
+        }
         $temp = new TempFiles($this->tempDir);
         try {
             return $this->protect($request, $handler, $rawPath, $rawQuery, $appPath, $routeName, $context, $temp);
@@ -171,19 +174,26 @@ final class SealcommsMiddleware implements MiddlewareInterface
             $context = $context->with($session->sessionId, $session->userId);
         }
 
+        if (strtoupper($request->getMethod()) === 'HEAD') {
+            throw SealcommsException::of(ErrorCode::UnsupportedMethod);
+        }
         $carrier = CarrierSelector::select($request, $json, $handshakeRoute);
         $opened = PayloadOpener::open($binding, $carrier->payload, $this->server->now(), $config->skewProbeMinutes);
         $context = $context->with(minute: $opened->minute);
         $envelope = $opened->envelope;
         $method = strtoupper($request->getMethod());
 
-        $viaBff = RouteBinding::check(
+        $bffClient = RouteBinding::check(
             $opened,
             new RouteRequest($method, $rawPath, $rawQuery, $this->routeHeaders($request)),
             $config->bffSecrets,
             $config->requireRouteSignature,
             $this->server->now(),
+            $config->bffRoutes,
+            $session !== null,
+            $session?->bffClient,
         );
+        $viaBff = $bffClient !== null;
 
         $bodyless = in_array($method, ['GET', 'HEAD', 'DELETE'], true);
         $raw = $carrier->kind === Carrier::PROOF && $carrier->hasBody;
@@ -207,7 +217,8 @@ final class SealcommsMiddleware implements MiddlewareInterface
         $request = $request
             ->withAttribute(Attributes::OPENED, $openedRequest)
             ->withAttribute(Attributes::HANDSHAKE_ROUTE, $handshakeRoute)
-            ->withAttribute(Attributes::VIA_BFF, $viaBff);
+            ->withAttribute(Attributes::VIA_BFF, $viaBff)
+            ->withAttribute(Attributes::BFF_CLIENT, $bffClient);
         if ($handshakeRoute) {
             $request = $request->withAttribute(Attributes::BINDING, $binding);
         }
@@ -218,7 +229,7 @@ final class SealcommsMiddleware implements MiddlewareInterface
         if (!$handshakeRoute && $this->appPath($rawPath) === $config->endpoints['incidents'] && $session !== null) {
             [$status, $data] = $this->server->clientIncidents->session($opened->data(), $session->sessionId, $context);
 
-            return $this->sealedJson($openedRequest, $status, Json::encode($data), []);
+            return $this->sealedJson($openedRequest, $status, Json::encode($data), [], []);
         }
 
         $response = $handler->handle($request);
@@ -243,9 +254,11 @@ final class SealcommsMiddleware implements MiddlewareInterface
         if ($carrier->kind === Carrier::PROOF && $carrier->hasBody) {
             $path = $this->uploads->openBody($opened->payload->envelope['body'], $request->getBody(), $opened->payload->minuteKey, $temp);
 
+            // The plaintext takes the original media type and is never parsed as JSON by the mechanism.
             return $request
                 ->withBody($this->streams->createStreamFromFile($path, 'r'))
                 ->withHeader('content-length', (string) filesize($path))
+                ->withHeader('content-type', (string) $opened->payload->envelope['body']['type'])
                 ->withParsedBody($parsed);
         }
         if ($carrier->kind === Carrier::JSON) {
@@ -271,13 +284,11 @@ final class SealcommsMiddleware implements MiddlewareInterface
         try {
             $download = $this->server->inspector->inspect($response);
             if ($download !== null) {
-                $segment = $this->server->sealer->sealSegment($opened, $download);
+                [$sealedHeaders, $wire] = $this->splitHeaders($response, self::DROPPED_DOWNLOAD_HEADERS);
+                $segment = $this->server->sealer->sealSegment($opened, $download, $sealedHeaders);
                 $out = $this->responses->createResponse(200);
-                foreach ($response->getHeaders() as $name => $values) {
-                    $lower = strtolower($name);
-                    if (!in_array($lower, self::DROPPED_RESPONSE_HEADERS, true) && !in_array($lower, self::DROPPED_DOWNLOAD_HEADERS, true)) {
-                        $out = $out->withHeader($name, $values);
-                    }
+                foreach ($wire as $name => $values) {
+                    $out = $out->withHeader($name, $values);
                 }
 
                 return $out
@@ -288,7 +299,7 @@ final class SealcommsMiddleware implements MiddlewareInterface
                     ->withBody($this->streams->createStream($segment['body']));
             }
         } catch (StorageObjectMissing) {
-            return $this->sealedJson($opened, 404, 'null', []);
+            return $this->sealedJson($opened, 404, 'null', [], []);
         }
 
         $body = $response->getBody();
@@ -300,22 +311,45 @@ final class SealcommsMiddleware implements MiddlewareInterface
         if ($opened->handshakeRoute && $this->injectServerTime && $status >= 200 && $status < 300) {
             $dataJson = $this->withServerTime($dataJson);
         }
-        $headers = [];
-        foreach ($response->getHeaders() as $name => $values) {
-            if (!in_array(strtolower($name), self::DROPPED_RESPONSE_HEADERS, true)) {
-                $headers[$name] = $values;
-            }
-        }
+        [$sealedHeaders, $wire] = $this->splitHeaders($response, []);
 
-        return $this->sealedJson($opened, $status, $dataJson, $headers);
+        return $this->sealedJson($opened, $status, $dataJson, $wire, $sealedHeaders);
     }
 
     /**
-     * @param array<string, list<string>> $headers
+     * Moves the allowlisted host headers (response_headers) into the envelope and keeps the others on the wire,
+     * minus the content and transfer headers and $dropped.
+     *
+     * @param list<string> $dropped
+     *
+     * @return array{0: array<string, string>, 1: array<string, list<string>>}
      */
-    private function sealedJson(OpenedRequest $opened, int $status, string $dataJson, array $headers): ResponseInterface
+    private function splitHeaders(ResponseInterface $response, array $dropped): array
     {
-        $payload = $this->server->sealer->sealJson($opened, $status, $dataJson);
+        $sealed = [];
+        $wire = [];
+        foreach ($response->getHeaders() as $name => $values) {
+            $lower = strtolower((string) $name);
+            if (in_array($lower, self::DROPPED_RESPONSE_HEADERS, true) || in_array($lower, $dropped, true)) {
+                continue;
+            }
+            if (in_array($lower, $this->server->config->responseHeaders, true)) {
+                $sealed[$lower] = implode(', ', $values);
+            } else {
+                $wire[$name] = $values;
+            }
+        }
+
+        return [$sealed, $wire];
+    }
+
+    /**
+     * @param array<string, list<string>> $headers wire headers
+     * @param array<string, string> $sealedHeaders headers sealed into the envelope
+     */
+    private function sealedJson(OpenedRequest $opened, int $status, string $dataJson, array $headers, array $sealedHeaders): ResponseInterface
+    {
+        $payload = $this->server->sealer->sealJson($opened, $status, $dataJson, $sealedHeaders);
         $body = '{"response":' . Json::encode($payload) . '}';
         // Sealed JSON always travels as HTTP 200; the host status is authoritative inside the envelope.
         $out = $this->responses->createResponse(200);
