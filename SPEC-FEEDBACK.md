@@ -49,3 +49,15 @@ Also changed in 1.2.0 and implemented:
 4. **Response headers on downloads (5.5, 6.9).** The descriptor envelope has `headers` too. Implemented: allowlisted headers are sealed there as well, except those the download table strips (`content-disposition` and the others; name and size are in the descriptor).
 5. **Eviction-policy check cost (4.5).** The check reads `CONFIG GET maxmemory-policy`, which costs one Redis round trip per request under PHP-FPM. The Redis store caches it per instance; adapters may cache it longer.
 6. **`HEAD` before carrier selection (7.1).** Implemented in the order given, after the key is resolved. A `HEAD` on a handshake route therefore burns the handshake.
+
+## Open points found while implementing 1.4.0
+
+1. **Nanosecond ctime (9.5, decision 64).** PHP's `stat()` has no nanosecond `ctime`, so `device + inode + size + ctime-ns` cannot be built. Implemented instead:
+   - Use the host-provided tag (version id or strong ETag) when there is one.
+   - Otherwise use a content digest, computed at most once per request.
+   - For local files the digest is cached in the process, but only when neither mtime nor ctime is within the last 2 s. Any later write moves ctime past the cache key.
+   - Weak ETags are ignored.
+2. **Prefix buckets: decrement on consumption (5.2).** The issue window and the bucket list are stored beside the handshake under `sealcomms:handshake:{hash}:buckets`. Consumption therefore decrements exactly the counters it incremented. Expiry is covered by the two-window counter TTL.
+3. **Coverage check (4.5, decision 65).** Implemented as in the reference verifier. A published pattern is covered when it is one of the server's path patterns, or a literal path matched by one of them. Name patterns are ignored.
+4. **Route names over the limits.** The middleware refuses a resolved route name longer than 256 bytes or 64 segments with `414 route_too_long`, as it does for paths.
+5. **The phpredis case is untested here.** `ext-redis` cannot load on the test machine (`redis.so` has an undefined symbol), and no Redis server is running. The phpredis integration test is therefore skipped. The predis test with a configured prefix shows that commands and scripts reach the same keys.
